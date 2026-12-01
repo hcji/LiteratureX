@@ -5,9 +5,11 @@ import {
   Bot,
   CheckCircle2,
   Clock,
+  Copy,
   Database,
   Download,
   FolderOpen,
+  Globe,
   HardDrive,
   Info,
   KeyRound,
@@ -20,17 +22,26 @@ import {
   Trash2,
   Upload
 } from 'lucide-react'
-import type { AppInfo, AppSettings, BackupInfo, PluginStatus, SyncHistoryEntry } from '@shared/types'
+import type {
+  AppInfo,
+  AppSettings,
+  BackupInfo,
+  BrowserExtensionInstallInfo,
+  PluginStatus,
+  SyncHistoryEntry
+} from '@shared/types'
 import { useT } from '../i18n'
 import { useAppStore } from '../store/appStore'
 import { errorMessage, formatBytes, formatDateTime } from '../lib/utils'
 import { PageHeader } from '../components/layout/PageHeader'
+import { BrowserExtensionDialog } from '../components/BrowserExtensionDialog'
 import { Button } from '../components/ui/button'
 import { Input, Field, Textarea } from '../components/ui/input'
 import { Badge } from '../components/ui/badge'
 import { Spinner, Progress } from '../components/ui/feedback'
 import { operationPercent } from '../components/layout/OperationProgress'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select'
+import { PaneResizeHandle, useResizablePane } from '../components/ui/resizable-pane'
 import { Switch } from '../components/ui/primitives'
 import {
   AlertDialog,
@@ -64,6 +75,7 @@ export function SettingsPage() {
   const [backups, setBackups] = useState<BackupInfo[]>([])
   const [restoreOpen, setRestoreOpen] = useState(false)
   const [loadingHistory, setLoadingHistory] = useState(false)
+  const settingsPane = useResizablePane('settings-nav', 200, { min: 150, max: 320, edge: 'right' })
 
   useEffect(() => {
     if (section !== 'rss') return
@@ -93,7 +105,10 @@ export function SettingsPage() {
     <div className="flex h-full flex-col">
       <PageHeader title={t('settings.title')} subtitle={t('settings.subtitle')} />
       <div className="flex min-h-0 flex-1">
-        <aside className="w-[200px] shrink-0 border-r border-border/70 bg-card/25 p-2">
+        <aside
+          style={{ width: settingsPane.width }}
+          className="relative shrink-0 border-r border-border/70 bg-card/25 p-2"
+        >
           <div className="space-y-0.5">
             {sectionDefs.map((item) => {
               const Icon = item.icon
@@ -114,6 +129,11 @@ export function SettingsPage() {
               )
             })}
           </div>
+          <PaneResizeHandle
+            edge="right"
+            onPointerDown={settingsPane.onPointerDown}
+            onDoubleClick={settingsPane.reset}
+          />
         </aside>
         <div className="min-w-0 flex-1 overflow-y-auto px-6 py-5">
           <div className="mx-auto max-w-3xl">
@@ -128,7 +148,12 @@ export function SettingsPage() {
             {section === 'plugins' ? <PluginSection /> : null}
             {section === 'data' ? (
               <>
-                <DataSection info={info} backups={backups} reloadBackups={async () => setBackups(await window.api.io.listBackups())} />
+                <DataSection
+                  settings={settings}
+                  info={info}
+                  backups={backups}
+                  reloadBackups={async () => setBackups(await window.api.io.listBackups())}
+                />
                 <div className="mt-5 rounded-xl border border-destructive/25 bg-destructive/[0.03] p-4">
                   <h3 className="text-[12.5px] font-semibold text-destructive">{t('settings.dangerZone')}</h3>
                   <p className="mt-1 text-[10.5px] leading-relaxed text-muted-foreground">{t('settings.restoreWarning')}</p>
@@ -589,6 +614,8 @@ function PluginSection() {
   const [status, setStatus] = useState<PluginStatus | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<'wps-install' | 'wps-uninstall' | 'word-install' | null>(null)
+  const [browserDialogOpen, setBrowserDialogOpen] = useState(false)
+  const [browserInstallInfo, setBrowserInstallInfo] = useState<BrowserExtensionInstallInfo | null>(null)
 
   const load = async (): Promise<void> => {
     try {
@@ -601,6 +628,14 @@ function PluginSection() {
   useEffect(() => {
     void load()
   }, [])
+
+  useEffect(() => {
+    if (!browserDialogOpen) return
+    const timer = setInterval(() => {
+      void load()
+    }, 5000)
+    return () => clearInterval(timer)
+  }, [browserDialogOpen])
 
   const run = async (kind: 'wps-install' | 'wps-uninstall' | 'word-install'): Promise<void> => {
     setConfirm(null)
@@ -626,7 +661,7 @@ function PluginSection() {
     }
   }
 
-  const openFolder = async (kind: 'wps' | 'word'): Promise<void> => {
+  const openFolder = async (kind: 'wps' | 'word' | 'browser'): Promise<void> => {
     try {
       await window.api.plugins.openFolder(kind)
     } catch (error) {
@@ -634,11 +669,35 @@ function PluginSection() {
     }
   }
 
-  const openGuide = async (): Promise<void> => {
+  const openGuide = async (kind: 'wps' | 'word' | 'browser'): Promise<void> => {
     try {
-      await window.api.plugins.openGuide()
+      await window.api.plugins.openGuide(kind)
     } catch (error) {
       toast.error(errorMessage(error))
+    }
+  }
+
+  const copyToken = async (): Promise<void> => {
+    if (!status?.token) return
+    try {
+      await window.api.app.copyText(status.token)
+      toast.success(t('settings.tokenCopied'))
+    } catch (error) {
+      toast.error(errorMessage(error))
+    }
+  }
+
+  const installBrowserExtension = async (): Promise<void> => {
+    setBusy('browser-install')
+    try {
+      const info = await window.api.plugins.prepareBrowserExtension()
+      setBrowserInstallInfo(info)
+      setBrowserDialogOpen(true)
+      await load()
+    } catch (error) {
+      toast.error(errorMessage(error))
+    } finally {
+      setBusy(null)
     }
   }
 
@@ -653,21 +712,26 @@ function PluginSection() {
           </Button>
         }
       >
-        <div className="space-y-3">
+        <div className="space-y-5">
           <div className="rounded-lg border border-border/70 bg-muted/20 px-3 py-2.5">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
-              <span className="flex items-center gap-1.5">
-                <span className={`h-1.5 w-1.5 rounded-full ${status?.httpRunning ? 'bg-emerald-500' : 'bg-red-500'}`} />
-                {t('settings.pluginService')}: {status?.httpRunning ? t('settings.pluginRunning') : t('settings.pluginStopped')}
-              </span>
-              <span className="text-muted-foreground">
-                {t('settings.pluginWpsPort')}: {status?.httpPort ?? '—'}
-              </span>
-              <span className="text-muted-foreground">
-                {t('settings.pluginWordPort')}: {status?.httpsPort ?? '—'}
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px]">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="flex items-center gap-1.5 font-medium">
+                  <span className={`h-1.5 w-1.5 rounded-full ${status?.httpRunning ? 'bg-emerald-500' : 'bg-red-500'}`} />
+                  {t('settings.pluginService')} ·{' '}
+                  {status?.httpRunning ? t('settings.pluginRunning') : t('settings.pluginStopped')}
+                </span>
+                <span className="text-muted-foreground">
+                  {t('settings.pluginHttpPort')} {status?.httpPort ?? '—'}
+                </span>
+                {status?.httpsRunning ? (
+                  <span className="text-muted-foreground">
+                    {t('settings.pluginHttpsPort')} {status.httpsPort}
+                  </span>
+                ) : null}
+              </div>
+              <span className="text-[10px] text-muted-foreground">{t('settings.pluginRequiresRunning')}</span>
             </div>
-            <p className="mt-1 text-[10px] text-muted-foreground/75">{t('settings.pluginRequiresRunning')}</p>
             {status?.httpError ? (
               <p className="mt-1 text-[10px] text-destructive">{t('settings.pluginError', { error: status.httpError })}</p>
             ) : null}
@@ -676,93 +740,233 @@ function PluginSection() {
             ) : null}
           </div>
 
-          <div className="grid gap-3 md:grid-cols-2">
-            <div className="rounded-xl border border-border/80 bg-card p-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-blue-500/10 text-blue-600">
-                    <Plug size={14} />
-                  </span>
-                  <div>
-                    <div className="text-[12px] font-semibold">{t('settings.wpsPlugin')}</div>
-                    <div className="text-[9.5px] text-muted-foreground">WPS Writer · JS 加载项</div>
+          <section className="space-y-2">
+            <h3 className="text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
+              {t('settings.pluginWritingSection')}
+            </h3>
+            <div className="grid gap-3 md:grid-cols-2">
+              <div className="flex flex-col rounded-xl border border-border/80 bg-card p-3.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-500/10 text-blue-600">
+                      <Plug size={15} />
+                    </span>
+                    <div>
+                      <div className="text-[12px] font-semibold">{t('settings.wpsPlugin')}</div>
+                      <div className="text-[9.5px] text-muted-foreground">WPS Writer · JS 加载项</div>
+                    </div>
                   </div>
+                  <Badge variant={status?.wpsInstalled ? 'success' : 'secondary'}>
+                    {status?.wpsInstalled ? t('settings.wpsInstalled') : t('settings.wpsNotInstalled')}
+                  </Badge>
                 </div>
-                <Badge variant={status?.wpsInstalled ? 'success' : 'secondary'}>
-                  {status?.wpsInstalled ? t('settings.wpsInstalled') : t('settings.wpsNotInstalled')}
-                </Badge>
-              </div>
-              <div className="mt-2 break-all rounded-md bg-muted/40 px-2 py-1 font-mono text-[9px] text-muted-foreground">
-                {status?.wpsPath ?? '—'}
-              </div>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                <Button size="xs" onClick={() => setConfirm('wps-install')} disabled={Boolean(busy)}>
-                  {busy === 'wps-install' ? <Spinner size={11} /> : <Download size={11} />}
-                  {t('settings.installWps')}
-                </Button>
-                {status?.wpsInstalled ? (
-                  <Button variant="outline" size="xs" onClick={() => setConfirm('wps-uninstall')} disabled={Boolean(busy)}>
-                    <Trash2 size={11} /> {t('settings.uninstallWps')}
+                <p className="mt-2 text-[10.5px] leading-relaxed text-muted-foreground">
+                  {t('settings.wpsDesc')}
+                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                  <Button size="xs" onClick={() => setConfirm('wps-install')} disabled={Boolean(busy)}>
+                    {busy === 'wps-install' ? <Spinner size={11} /> : <Download size={11} />}
+                    {t('settings.installWps')}
                   </Button>
-                ) : null}
-                <Button variant="ghost" size="xs" onClick={() => void openFolder('wps')}>
-                  <FolderOpen size={11} /> {t('common.open')}
-                </Button>
+                  {status?.wpsInstalled ? (
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      onClick={() => setConfirm('wps-uninstall')}
+                      disabled={Boolean(busy)}
+                    >
+                      <Trash2 size={11} /> {t('settings.uninstallWps')}
+                    </Button>
+                  ) : null}
+                  <Button variant="ghost" size="xs" onClick={() => void openGuide('wps')}>
+                    <Info size={11} /> {t('settings.wpsGuide')}
+                  </Button>
+                </div>
+                <details className="mt-auto border-t border-border/60 pt-2">
+                  <summary className="cursor-pointer list-none text-[10px] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+                    {t('settings.pluginTechnical')}
+                  </summary>
+                  <div className="mt-1.5 space-y-1.5">
+                    <div className="break-all rounded-md bg-muted/40 px-2 py-1 font-mono text-[9px] text-muted-foreground">
+                      {status?.wpsPath ?? '—'}
+                    </div>
+                    <Button variant="ghost" size="xs" onClick={() => void openFolder('wps')}>
+                      <FolderOpen size={11} /> {t('common.open')}
+                    </Button>
+                  </div>
+                </details>
+              </div>
+
+              <div className="flex flex-col rounded-xl border border-border/80 bg-card p-3.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-500/10 text-indigo-600">
+                      <Plug size={15} />
+                    </span>
+                    <div>
+                      <div className="text-[12px] font-semibold">{t('settings.wordPlugin')}</div>
+                      <div className="text-[9.5px] text-muted-foreground">Microsoft Word · Office.js</div>
+                    </div>
+                  </div>
+                  <Badge variant={status?.wordManifestExists ? 'success' : 'secondary'}>
+                    {status?.wordManifestExists ? t('settings.wordReady') : t('settings.wordNotReady')}
+                  </Badge>
+                </div>
+                <p className="mt-2 text-[10.5px] leading-relaxed text-muted-foreground">
+                  {t('settings.wordDesc')}
+                </p>
+                <div className="mt-2 flex flex-wrap gap-1">
+                  <Badge variant={status?.certExists ? 'outline' : 'secondary'}>
+                    {status?.certExists ? 'TLS' : 'no TLS'}
+                  </Badge>
+                  <Badge variant={status?.wordTrusted ? 'success' : 'warning'}>
+                    {status?.wordTrusted ? t('settings.wordTrusted') : t('settings.wordTrustPending')}
+                  </Badge>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                  <Button size="xs" onClick={() => setConfirm('word-install')} disabled={Boolean(busy)}>
+                    {busy === 'word-install' ? <Spinner size={11} /> : <Download size={11} />}
+                    {t('settings.installWord')}
+                  </Button>
+                  <Button variant="ghost" size="xs" onClick={() => void openGuide('word')}>
+                    <Info size={11} /> {t('settings.wordGuide')}
+                  </Button>
+                </div>
+                <details className="mt-auto border-t border-border/60 pt-2">
+                  <summary className="cursor-pointer list-none text-[10px] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+                    {t('settings.pluginTechnical')}
+                  </summary>
+                  <div className="mt-1.5 space-y-1.5">
+                    <div className="break-all rounded-md bg-muted/40 px-2 py-1 font-mono text-[9px] text-muted-foreground">
+                      {status?.wordManifestPath ?? '—'}
+                    </div>
+                    <Button variant="ghost" size="xs" onClick={() => void openFolder('word')}>
+                      <FolderOpen size={11} /> {t('common.open')}
+                    </Button>
+                  </div>
+                </details>
               </div>
             </div>
+          </section>
 
-            <div className="rounded-xl border border-border/80 bg-card p-3">
-              <div className="flex items-center justify-between gap-2">
+          <section className="space-y-2">
+            <h3 className="text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
+              {t('settings.browserExtension')}
+            </h3>
+            <div className="rounded-xl border border-border/80 bg-card p-3.5">
+              <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-500/10 text-indigo-600">
-                    <Plug size={14} />
+                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-cyan-500/10 text-cyan-600">
+                    <Globe size={15} />
                   </span>
                   <div>
-                    <div className="text-[12px] font-semibold">{t('settings.wordPlugin')}</div>
-                    <div className="text-[9.5px] text-muted-foreground">Microsoft Word · Office.js</div>
+                    <div className="text-[12px] font-semibold">{t('settings.browserExtension')}</div>
+                    <div className="text-[9.5px] text-muted-foreground">{t('settings.browserExtensionDesc')}</div>
                   </div>
                 </div>
-                <Badge variant={status?.wordManifestExists ? 'success' : 'secondary'}>
-                  {status?.wordManifestExists ? t('settings.wordReady') : t('settings.wordNotReady')}
+                <Badge
+                  variant={
+                    status?.browserExtensionConnected || status?.browserExtensionPrepared ? 'success' : 'warning'
+                  }
+                >
+                  {status?.browserExtensionConnected
+                    ? t('settings.browserExtensionConnected')
+                    : status?.browserExtensionPrepared
+                      ? t('settings.browserExtensionPrepared')
+                      : status?.browserExtensionExists
+                        ? t('settings.browserExtensionPending')
+                        : t('settings.browserExtensionNotReadyShort')}
                 </Badge>
               </div>
-              <div className="mt-2 flex flex-wrap gap-1">
-                <Badge variant={status?.certExists ? 'outline' : 'secondary'}>
-                  {status?.certExists ? 'TLS' : 'no TLS'}
-                </Badge>
-                <Badge variant={status?.wordTrusted ? 'success' : 'warning'}>
-                  {status?.wordTrusted ? t('settings.wordTrusted') : t('settings.wordTrustPending')}
-                </Badge>
+              <p className="mt-2 text-[10.5px] leading-relaxed text-muted-foreground">
+                {t('settings.browserExtensionCardHint')}
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px]">
+                <span className="flex items-center gap-1.5">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      status?.browserExtensionConnected ? 'bg-emerald-500' : 'bg-amber-500'
+                    }`}
+                  />
+                  {status?.browserExtensionConnected
+                    ? `${t('settings.browserExtensionConnected')}${
+                        status.browserExtensionVersion ? ` · v${status.browserExtensionVersion}` : ''
+                      }`
+                    : t('settings.browserExtensionWaiting')}
+                </span>
+                <span className="font-mono text-[9.5px] text-muted-foreground">
+                  http://127.0.0.1:{status?.httpPort ?? '—'}
+                </span>
               </div>
-              <div className="mt-2 break-all rounded-md bg-muted/40 px-2 py-1 font-mono text-[9px] text-muted-foreground">
-                {status?.wordManifestPath ?? '—'}
-              </div>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                <Button size="xs" onClick={() => setConfirm('word-install')} disabled={Boolean(busy)}>
-                  {busy === 'word-install' ? <Spinner size={11} /> : <Download size={11} />}
-                  {t('settings.installWord')}
+              {!status?.browserExtensionConnected ? (
+                <p className="mt-1 text-[10px] text-muted-foreground">
+                  {t('settings.browserExtensionNotConnectedHint')}
+                </p>
+              ) : null}
+              <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                <Button
+                  size="xs"
+                  onClick={() => void installBrowserExtension()}
+                  disabled={Boolean(busy) || !status?.browserExtensionExists}
+                >
+                  {busy === 'browser-install' ? <Spinner size={11} /> : <Download size={11} />}
+                  {t('settings.browserExtensionInstall')}
                 </Button>
-                <Button variant="ghost" size="xs" onClick={() => void openFolder('word')}>
-                  <FolderOpen size={11} /> {t('common.open')}
+                <Button variant="outline" size="xs" onClick={() => void openGuide('browser')}>
+                  <Info size={11} /> {t('settings.browserGuide')}
                 </Button>
+              </div>
+              <details className="mt-3 border-t border-border/60 pt-2">
+                <summary className="cursor-pointer list-none text-[10px] text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+                  {t('settings.pluginTechnical')}
+                </summary>
+                <div className="mt-2 grid gap-2 md:grid-cols-2">
+                  <div className="space-y-1">
+                    <div className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      Token
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <div className="min-w-0 flex-1 truncate rounded-md bg-muted/40 px-2 py-1 font-mono text-[9px] text-muted-foreground">
+                        {status?.token ? '••••••••••••••••' : '—'}
+                      </div>
+                      <Button variant="outline" size="xs" onClick={() => void copyToken()} disabled={!status?.token}>
+                        <Copy size={11} /> {t('settings.copyToken')}
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      {t('settings.browserExtensionApi')}
+                    </div>
+                    <div className="break-all rounded-md bg-muted/40 px-2 py-1 font-mono text-[9px] text-muted-foreground">
+                      http://127.0.0.1:{status?.httpPort ?? '—'}
+                    </div>
+                  </div>
+                </div>
+                <div className="mt-2 break-all rounded-md bg-muted/40 px-2 py-1 font-mono text-[9px] text-muted-foreground">
+                  {status?.browserExtensionPath ?? '—'}
+                </div>
+                <Button variant="ghost" size="xs" onClick={() => void openFolder('browser')}>
+                  <FolderOpen size={11} /> {t('settings.browserExtensionFolder')}
+                </Button>
+              </details>
+              {!status?.browserExtensionExists ? (
+                <p className="mt-1 text-[10px] text-destructive">{t('settings.browserExtensionNotReady')}</p>
+              ) : null}
+            </div>
+          </section>
+
+          <div className="rounded-lg border border-border/70 bg-muted/10 px-3 py-2.5">
+            <div className="flex items-start gap-1.5">
+              <ShieldCheck size={13} className="mt-0.5 shrink-0 text-primary" />
+              <div className="min-w-0">
+                <div className="text-[10.5px] font-semibold text-primary">{t('settings.pluginSecurity')}</div>
+                <p className="mt-0.5 text-[10px] leading-relaxed text-muted-foreground">
+                  {t('settings.pluginSecurityText')}
+                </p>
               </div>
             </div>
           </div>
-
-          <div className="rounded-lg border border-primary/15 bg-primary/[0.035] px-3 py-2">
-            <div className="flex items-center gap-1.5 text-[10.5px] font-semibold text-primary">
-              <ShieldCheck size={12} /> {t('settings.pluginSecurity')}
-            </div>
-            <p className="mt-1 text-[10px] leading-relaxed text-muted-foreground">{t('settings.pluginSecurityText')}</p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground">
-            <Button variant="outline" size="xs" onClick={() => void openGuide()}>
-              <Info size={11} /> {t('settings.pluginGuide')}
-            </Button>
-            <span>{t('settings.pluginGuideHint')}</span>
-          </div>
-          <p className="text-[10px] text-muted-foreground/70">{t('settings.pluginRestartHint')}</p>
         </div>
       </SectionCard>
 
@@ -788,21 +992,51 @@ function PluginSection() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <BrowserExtensionDialog
+        open={browserDialogOpen}
+        onOpenChange={setBrowserDialogOpen}
+        status={status}
+        info={browserInstallInfo}
+        onRefresh={load}
+      />
     </div>
   )
 }
 
 function DataSection({
+  settings,
   info,
   backups,
   reloadBackups
 }: {
+  settings: AppSettings
   info: AppInfo | null
   backups: BackupInfo[]
   reloadBackups: () => Promise<void>
 }) {
   const { t, language } = useT()
+  const updateSettings = useAppStore((state) => state.updateSettings)
   const [busy, setBusy] = useState<string | null>(null)
+  const [autoCount, setAutoCount] = useState(String(settings.backup.autoCount))
+  const [deleteBackupTarget, setDeleteBackupTarget] = useState<BackupInfo | null>(null)
+  const [deletingBackup, setDeletingBackup] = useState(false)
+
+  useEffect(() => {
+    setAutoCount(String(settings.backup.autoCount))
+  }, [settings.backup.autoCount])
+
+  const saveAutoCount = async (): Promise<void> => {
+    const value = Math.max(1, Math.min(30, Math.round(Number(autoCount) || 1)))
+    setAutoCount(String(value))
+    if (value === settings.backup.autoCount) return
+    try {
+      await updateSettings({ backup: { autoCount: value } })
+      await reloadBackups()
+    } catch (error) {
+      toast.error(errorMessage(error))
+    }
+  }
   const operations = useAppStore((state) => state.operations)
   const backupOperation = Object.values(operations).find(
     (operation) => operation.kind === 'backup' && operation.status === 'running'
@@ -847,6 +1081,22 @@ function DataSection({
       toast.error(t('settings.backupFailed', { error: errorMessage(error) }))
     } finally {
       setBusy(null)
+    }
+  }
+
+  const removeBackup = async (): Promise<void> => {
+    const target = deleteBackupTarget
+    if (!target) return
+    setDeletingBackup(true)
+    try {
+      await window.api.io.deleteBackup(target.path)
+      toast.success(t('settings.backupDeleted'))
+      setDeleteBackupTarget(null)
+      await reloadBackups()
+    } catch (error) {
+      toast.error(errorMessage(error))
+    } finally {
+      setDeletingBackup(false)
     }
   }
 
@@ -922,7 +1172,27 @@ function DataSection({
             <Progress value={backupPercent ?? 0} indeterminate={backupPercent == null} className="h-1" />
           </div>
         ) : null}
-        <p className="text-[10.5px] leading-relaxed text-muted-foreground">{t('settings.autoSnapshotNote')}</p>
+        <div className="mb-3 flex flex-wrap items-center gap-3 rounded-lg border border-border/70 bg-muted/20 px-3 py-2">
+          <label className="flex items-center gap-2 text-[10.5px] text-muted-foreground">
+            {t('settings.autoBackupCount')}
+            <Input
+              type="number"
+              min={1}
+              max={30}
+              value={autoCount}
+              onChange={(event) => setAutoCount(event.target.value)}
+              onBlur={() => void saveAutoCount()}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') event.currentTarget.blur()
+              }}
+              className="h-7 w-16 text-[11px]"
+            />
+          </label>
+          <span className="text-[10px] text-muted-foreground">{t('settings.autoBackupCountHint')}</span>
+        </div>
+        <p className="text-[10.5px] leading-relaxed text-muted-foreground">
+          {t('settings.autoSnapshotNote', { count: settings.backup.autoCount })}
+        </p>
         <div className="mt-2 space-y-1">
           {backups.length ? (
             backups.slice(0, 8).map((backup) => (
@@ -931,6 +1201,16 @@ function DataSection({
                 <span className="min-w-0 flex-1 truncate font-mono text-[9.5px]">{backup.fileName}</span>
                 <span className="text-muted-foreground">{formatBytes(backup.size)}</span>
                 <span className="text-muted-foreground">{formatDateTime(backup.createdAt, language)}</span>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="h-6 w-6 px-0 text-muted-foreground hover:text-destructive"
+                  aria-label={t('settings.deleteBackup')}
+                  title={t('settings.deleteBackup')}
+                  onClick={() => setDeleteBackupTarget(backup)}
+                >
+                  <Trash2 size={11} />
+                </Button>
               </div>
             ))
           ) : (
@@ -949,6 +1229,32 @@ function DataSection({
           </dl>
         </SectionCard>
       ) : null}
+
+      <AlertDialog
+        open={Boolean(deleteBackupTarget)}
+        onOpenChange={(open) => {
+          if (!open) setDeleteBackupTarget(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogTitle>{t('settings.deleteBackup')}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {t('settings.deleteBackupConfirm', { file: deleteBackupTarget?.fileName ?? '' })}
+          </AlertDialogDescription>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deletingBackup}>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deletingBackup}
+              onClick={(event) => {
+                event.preventDefault()
+                void removeBackup()
+              }}
+            >
+              {deletingBackup ? t('common.saving') : t('common.deletePermanently')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }
@@ -991,7 +1297,7 @@ function AppearanceSection({ settings }: { settings: AppSettings }) {
         </Field>
         <Field label={t('settings.articleTextLanguage')}>
           <Select
-            value={settings.appearance.articleTextLanguage ?? 'system'}
+            value={settings.appearance.articleTextLanguage ?? 'original'}
             onValueChange={(value) =>
               void updateSettings({
                 appearance: { articleTextLanguage: value as AppSettings['appearance']['articleTextLanguage'] }
@@ -1009,8 +1315,28 @@ function AppearanceSection({ settings }: { settings: AppSettings }) {
             </SelectContent>
           </Select>
         </Field>
+        <Field label={t('settings.pdfReaderZoom')}>
+          <Select
+            value={settings.appearance.pdfReaderZoom ?? 'fit-width'}
+            onValueChange={(value) =>
+              void updateSettings({
+                appearance: { pdfReaderZoom: value as AppSettings['appearance']['pdfReaderZoom'] }
+              })
+            }
+          >
+            <SelectTrigger>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="fit-width">{t('settings.pdfReaderZoomFitWidth')}</SelectItem>
+              <SelectItem value="fit-page">{t('settings.pdfReaderZoomFitPage')}</SelectItem>
+              <SelectItem value="automatic">{t('settings.pdfReaderZoomAutomatic')}</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
       </div>
       <p className="mt-3 text-[10.5px] leading-relaxed text-muted-foreground">{t('settings.articleTextHint')}</p>
+      <p className="mt-1.5 text-[10.5px] leading-relaxed text-muted-foreground">{t('settings.pdfReaderZoomHint')}</p>
     </SectionCard>
   )
 }

@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
@@ -74,6 +74,10 @@ export function registerIpcHandlers(ctx: AppContext, deps: IpcDependencies): voi
     await shell.openPath(ctx.dataDir)
   })
 
+  handle('app:copyText', (_event, text: unknown) => {
+    clipboard.writeText(z.string().max(100_000).parse(text))
+  })
+
   // ---------- Settings ----------
   handle('settings:get', () => ctx.settingsGet())
   handle('settings:update', (_event, patch: unknown) => ctx.settingsUpdate(patch as SettingsPatch))
@@ -93,18 +97,28 @@ export function registerIpcHandlers(ctx: AppContext, deps: IpcDependencies): voi
   handle('plugins:uninstallWps', () => ctx.uninstallWpsPlugin())
   handle('plugins:setupWord', () => ctx.setupWordPlugin())
   handle('plugins:openFolder', async (_event, kind: unknown) => {
-    const value = z.enum(['wps', 'word']).parse(kind)
+    const value = z.enum(['wps', 'word', 'browser']).parse(kind)
     const status = ctx.pluginStatus()
-    const target = value === 'wps' ? status.wpsPath : path.dirname(status.wordManifestPath)
+    const target =
+      value === 'wps'
+        ? status.wpsPath
+        : value === 'browser'
+          ? status.browserExtensionPath
+          : path.dirname(status.wordManifestPath)
     await fs.mkdir(target, { recursive: true }).catch(() => undefined)
     const error = await shell.openPath(target)
     if (error) throw new Error(error)
   })
-  handle('plugins:openGuide', async () => {
-    const guide = ctx.pluginGuidePath()
+  handle('plugins:openGuide', async (_event, kind: unknown) => {
+    const value = z.enum(['wps', 'word', 'browser']).parse(kind)
+    const guide = value === 'browser' ? ctx.browserExtensionGuidePath() : ctx.pluginGuidePath(value)
     const error = await shell.openPath(guide)
     if (error) throw new Error(error)
   })
+  handle('plugins:prepareBrowserExtension', () => ctx.prepareBrowserExtension())
+  handle('plugins:openBrowser', (_event, kind: unknown) =>
+    ctx.openBrowserExtensionPage(z.enum(['chrome', 'edge', 'firefox']).parse(kind))
+  )
 
   // ---------- Dashboard / interest profile ----------
   handle('dashboard:get', () => ctx.dashboard())
@@ -162,19 +176,36 @@ export function registerIpcHandlers(ctx: AppContext, deps: IpcDependencies): voi
   handle('articles:update', (_event, id: unknown, patch: unknown) =>
     ctx.updateArticle(idSchema.parse(id), (patch ?? {}) as ArticlePatch)
   )
+  handle('articles:refreshMetadata', (_event, id: unknown) =>
+    ctx.refreshArticleMetadata(idSchema.parse(id))
+  )
   handle('articles:setRead', (_event, id: unknown, status: unknown) => {
     const value = z.enum(['unread', 'reading', 'read']).parse(status)
     ctx.setRead(idSchema.parse(id), value)
   })
+  handle('articles:setReadMany', (_event, ids: unknown, status: unknown) => {
+    const value = z.enum(['unread', 'reading', 'read']).parse(status)
+    return ctx.setReadMany(idsSchema.parse(ids), value)
+  })
+  handle('articles:markAllRead', (_event, query: unknown) => ctx.markAllRead((query ?? {}) as ArticleQuery))
   handle('articles:setStarred', (_event, id: unknown, starred: unknown) => {
     ctx.setStarred(idSchema.parse(id), Boolean(starred))
   })
+  handle('articles:setStarredMany', (_event, ids: unknown, starred: unknown) =>
+    ctx.setStarredMany(idsSchema.parse(ids), Boolean(starred))
+  )
   handle('articles:setInLibrary', (_event, id: unknown, inLibrary: unknown) => {
     ctx.setInLibrary(idSchema.parse(id), Boolean(inLibrary))
   })
+  handle('articles:setInLibraryMany', (_event, ids: unknown, inLibrary: unknown) =>
+    ctx.setInLibraryMany(idsSchema.parse(ids), Boolean(inLibrary))
+  )
   handle('articles:trash', (_event, id: unknown) => ctx.trashArticle(idSchema.parse(id)))
+  handle('articles:trashMany', (_event, ids: unknown) => ctx.trashArticles(idsSchema.parse(ids)))
   handle('articles:restore', (_event, id: unknown) => ctx.restoreArticle(idSchema.parse(id)))
+  handle('articles:restoreMany', (_event, ids: unknown) => ctx.restoreArticles(idsSchema.parse(ids)))
   handle('articles:delete', (_event, id: unknown) => ctx.deleteArticle(idSchema.parse(id)))
+  handle('articles:deleteMany', (_event, ids: unknown) => ctx.deleteArticles(idsSchema.parse(ids)))
   handle('articles:emptyTrash', () => ctx.emptyTrash())
   handle('articles:addNote', (_event, articleId: unknown, content: unknown) => {
     ctx.addNote(idSchema.parse(articleId), z.string().min(1).max(100000).parse(content))
@@ -197,6 +228,9 @@ export function registerIpcHandlers(ctx: AppContext, deps: IpcDependencies): voi
   handle('categories:assign', (_event, articleId: unknown, categoryId: unknown) => {
     ctx.assignCategory(idSchema.parse(articleId), idSchema.parse(categoryId))
   })
+  handle('categories:assignMany', (_event, ids: unknown, categoryId: unknown) =>
+    ctx.assignCategories(idsSchema.parse(ids), idSchema.parse(categoryId))
+  )
   handle('categories:remove', (_event, articleId: unknown, categoryId: unknown) => {
     ctx.removeCategory(idSchema.parse(articleId), idSchema.parse(categoryId))
   })
@@ -212,6 +246,7 @@ export function registerIpcHandlers(ctx: AppContext, deps: IpcDependencies): voi
   handle('articles:dedupe', () => ctx.dedupeArticles())
   handle('articles:classifyPending', () => ctx.classifyPending())
   handle('articles:classifyUnclassifiedDiscover', () => ctx.classifyUnclassifiedDiscover())
+  handle('articles:classifyDisplayed', (_event, ids: unknown) => ctx.classifyDisplayed(idsSchema.parse(ids)))
   handle('articles:reclassifyAll', () => ctx.reclassifyAll())
   handle('jobs:list', () => ctx.listJobs())
   handle('suggestions:list', () => ctx.listSuggestions())
@@ -378,6 +413,9 @@ export function registerIpcHandlers(ctx: AppContext, deps: IpcDependencies): voi
   })
 
   handle('io:listBackups', () => ctx.listBackups())
+  handle('io:deleteBackup', (_event, backupPath: unknown) =>
+    ctx.deleteBackup(z.string().min(1).max(4096).parse(backupPath))
+  )
 
   handle('io:restore', async () => {
     const files = await chooseOpenPath(deps.getWindow, {

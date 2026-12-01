@@ -1,0 +1,11 @@
+{
+  "extName": {
+    "message": "LiteratureX 网页保存"
+  },
+  "extDesc": {
+    "message": "从网页一键保存论文元数据与 PDF 到本地 LiteratureX 文库。"
+  },
+  "actionTitle": {
+    "message": "保存到 LiteratureX"
+  }
+}

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="popup.css" />
+    <title>LiteratureX</title>
+  </head>
+  <body>
+    <header class="header">
+      <div class="brand">
+        <img src="icons/32.png" alt="" width="20" height="20" />
+        <span data-i18n="popupTitle"></span>
+      </div>
+      <button id="options" class="icon-button" type="button" data-i18n-title="openOptions">&#9881;</button>
+    </header>
+    <main class="main">
+      <div id="loading" class="state" data-i18n="pageNotReady"></div>
+      <div id="unsupported" class="state hidden"></div>
+      <div id="setup" class="setup hidden">
+        <p data-i18n="noToken"></p>
+        <button id="open-options" class="primary" type="button" data-i18n="openOptions"></button>
+      </div>
+      <section id="details" class="details hidden">
+        <h2 id="title" class="title"></h2>
+        <p id="authors" class="authors"></p>
+        <dl class="meta">
+          <div><dt data-i18n="journal"></dt><dd id="journal"></dd></div>
+          <div><dt data-i18n="year"></dt><dd id="year"></dd></div>
+          <div><dt data-i18n="doi"></dt><dd id="doi" class="mono"></dd></div>
+        </dl>
+        <div id="pdf-state" class="pdf-state"></div>
+      </section>
+      <div id="message" class="message hidden"></div>
+    </main>
+    <footer class="footer">
+      <button id="save" class="primary" type="button" data-i18n="save"></button>
+      <span class="hint" data-i18n="settingsHint"></span>
+    </footer>
+    <script src="popup.js"></script>
+  </body>
+</html>

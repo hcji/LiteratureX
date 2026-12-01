@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { MouseEvent } from 'react'
 import { toast } from 'sonner'
 import {
   BookMinus,
@@ -59,6 +60,7 @@ import {
 import { Field, Input as TextInput } from '../components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select'
 import { Switch, Checkbox } from '../components/ui/primitives'
+import { PaneResizeHandle, useResizablePane } from '../components/ui/resizable-pane'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -72,6 +74,9 @@ import {
 type DiscoverFilter = 'all' | 'unread' | 'starred' | 'recent'
 
 type FeedSort = 'publication_date' | 'created_at' | 'smart' | 'interest'
+
+/** Subscription feeds render this many articles per page; "view more" loads the next batch. */
+const DISCOVER_PAGE_SIZE = 50
 
 function sortFeedArticles(
   list: Article[],
@@ -126,6 +131,9 @@ export function DiscoverPage() {
   const [order, setOrder] = useState<'asc' | 'desc'>('desc')
   const [view, setView] = useState<FeedView>('list')
   const [articles, setArticles] = useState<Article[]>([])
+  const [checked, setChecked] = useState<Set<string>>(new Set())
+  const [visibleLimit, setVisibleLimit] = useState(DISCOVER_PAGE_SIZE)
+  const [pendingClassification, setPendingClassification] = useState<Array<{ jobId: string; articleIds: string[] }>>([])
   const [snippets, setSnippets] = useState<Record<string, string>>({})
   const [interestScores, setInterestScores] = useState<Record<string, { score: number }>>({})
   const [categoryFilters, setCategoryFilters] = useState<string[]>([])
@@ -148,6 +156,24 @@ export function DiscoverPage() {
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; article: Article } | null>(null)
   const [subscriptionMenu, setSubscriptionMenu] = useState<{ x: number; y: number; subscription: Subscription } | null>(null)
   const readKeepRef = useRef<Map<string, Article>>(new Map())
+  const attemptedClassificationRef = useRef<Set<string>>(new Set())
+  const checkedAnchorRef = useRef<string | null>(null)
+  const loadSeqRef = useRef(0)
+  const jobProgress = useAppStore((state) => state.jobProgress)
+  const subscriptionPane = useResizablePane('discover-subscriptions', 236, { min: 180, max: 420, edge: 'right' })
+  const detailPane = useResizablePane('discover-detail', 400, { min: 320, max: 720, edge: 'left' })
+  const queryKey = [activeSubscriptionId ?? '', filter, debouncedSearch, sort, order, categoryFilters.join(',')].join('|')
+  const [limitQueryKey, setLimitQueryKey] = useState(queryKey)
+  if (limitQueryKey !== queryKey) {
+    // A new list context always starts from the first page and invalidates in-flight loads.
+    setLimitQueryKey(queryKey)
+    setVisibleLimit(DISCOVER_PAGE_SIZE)
+    setArticles([])
+    setLoading(true)
+    setChecked(new Set())
+    checkedAnchorRef.current = null
+    loadSeqRef.current += 1
+  }
   const translationTarget = resolveArticleTextLanguage(settings?.appearance.articleTextLanguage, language)
   const aiConfigured = Boolean(settings?.ai.apiKeySet && settings.ai.model)
   const translationStarted = useArticleTextStore((state) =>
@@ -220,27 +246,29 @@ export function DiscoverPage() {
     search: debouncedSearch || undefined,
     sort: filter === 'recent' ? 'publication_date' : sort,
     order,
-    limit: 100000,
+    limit: visibleLimit,
     offset
   })
 
   const loadArticles = useCallback(async () => {
+    const seq = loadSeqRef.current + 1
+    loadSeqRef.current = seq
     setLoading(true)
     try {
       const query = buildQuery(0)
       let next: Article[]
       let nextTotal: number
+      let nextSnippets: Record<string, string> = {}
       let nextScores: Record<string, { score: number }> = {}
       if (debouncedSearch) {
         const result = await window.api.articles.search(query)
         next = result.items.map((item) => item.article)
-        setSnippets(Object.fromEntries(result.items.map((item: SearchResponseItem) => [item.article.id, item.snippet])))
+        nextSnippets = Object.fromEntries(result.items.map((item: SearchResponseItem) => [item.article.id, item.snippet]))
         nextScores = result.interestScores ?? {}
         nextTotal = result.total
       } else {
         const result = await window.api.articles.list(query)
         next = result.items
-        setSnippets({})
         nextScores = result.interestScores ?? {}
         nextTotal = result.total
       }
@@ -264,20 +292,169 @@ export function DiscoverPage() {
         next = sortFeedArticles([...next.filter((article) => !keepIds.has(article.id)), ...keep], sort, order, nextScores)
         nextTotal += keep.length
       }
+      if (seq !== loadSeqRef.current) return
+      setSnippets(nextSnippets)
       setArticles(next)
       setInterestScores(nextScores)
       setTotal(nextTotal)
     } catch (error) {
-      toast.error(errorMessage(error))
+      if (seq === loadSeqRef.current) toast.error(errorMessage(error))
     } finally {
-      setLoading(false)
+      if (seq === loadSeqRef.current) setLoading(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSubscriptionId, filter, debouncedSearch, sort, order, categoryFilters.join(',')])
+  }, [activeSubscriptionId, filter, debouncedSearch, sort, order, categoryFilters.join(','), visibleLimit])
 
   useEffect(() => {
     void loadArticles()
   }, [loadArticles, dataVersion])
+
+  const queueDisplayedClassification = useCallback(async (ids: string[]) => {
+    if (!ids.length) return null
+    const result = await window.api.articles.classifyDisplayed(ids)
+    if (result.jobId) {
+      setPendingClassification((current) => [...current, { jobId: result.jobId as string, articleIds: ids }])
+    }
+    return result
+  }, [])
+
+  // Classify only what is on screen: the first page, then each "view more" batch.
+  useEffect(() => {
+    if (!settings?.ai.autoClassify) return
+    const candidates = articles
+      .filter(
+        (article) =>
+          Boolean(article.subscriptionId) &&
+          !article.lastClassifiedAt &&
+          !attemptedClassificationRef.current.has(article.id)
+      )
+      .map((article) => article.id)
+    if (!candidates.length) return
+    let cancelled = false
+    void queueDisplayedClassification(candidates)
+      .then((result) => {
+        if (cancelled || !result || result.reason === 'no-categories') return
+        for (const id of candidates) attemptedClassificationRef.current.add(id)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [articles, settings?.ai.autoClassify, queueDisplayedClassification])
+
+  // Keep tags hidden until every visible batch is classified, then refresh once.
+  useEffect(() => {
+    if (!pendingClassification.length) return
+    const settled = (entry: { jobId: string }): boolean => {
+      const progress = jobProgress[entry.jobId]
+      return Boolean(progress && progress.status !== 'running')
+    }
+    if (!pendingClassification.every(settled)) return
+    setPendingClassification([])
+    void loadArticles()
+  }, [jobProgress, pendingClassification, loadArticles])
+
+  const maskedCategoryIds = useMemo(
+    () => new Set(pendingClassification.flatMap((entry) => entry.articleIds)),
+    [pendingClassification]
+  )
+
+  const selectedArticles = useMemo(
+    () => articles.filter((article) => checked.has(article.id)),
+    [articles, checked]
+  )
+
+  const toggleChecked = (id: string, value: boolean): void => {
+    setChecked((current) => {
+      const next = new Set(current)
+      if (value) next.add(id)
+      else next.delete(id)
+      return next
+    })
+    checkedAnchorRef.current = id
+  }
+
+  const selectCheckedRange = (targetId: string): void => {
+    const ids = articles.map((article) => article.id)
+    const targetIndex = ids.indexOf(targetId)
+    if (targetIndex < 0) return
+    const anchorIndex = checkedAnchorRef.current ? ids.indexOf(checkedAnchorRef.current) : -1
+    if (anchorIndex < 0) {
+      toggleChecked(targetId, true)
+      return
+    }
+    const [start, end] = anchorIndex <= targetIndex ? [anchorIndex, targetIndex] : [targetIndex, anchorIndex]
+    setChecked((current) => {
+      const next = new Set(current)
+      for (let index = start; index <= end; index += 1) next.add(ids[index])
+      return next
+    })
+  }
+
+  const clearChecked = (): void => {
+    setChecked(new Set())
+    checkedAnchorRef.current = null
+  }
+
+  const handleSelectArticle = (article: Article, event: MouseEvent): void => {
+    if (event.shiftKey) {
+      selectCheckedRange(article.id)
+      return
+    }
+    if (event.ctrlKey || event.metaKey) {
+      toggleChecked(article.id, !checked.has(article.id))
+      return
+    }
+    checkedAnchorRef.current = article.id
+    setSelectedId(article.id)
+  }
+
+  const bulkSetRead = async (status: 'read' | 'unread'): Promise<void> => {
+    const ids = [...checked]
+    if (!ids.length) return
+    try {
+      await window.api.articles.setReadMany(ids, status)
+      const idSet = new Set(ids)
+      for (const article of articles) {
+        if (!idSet.has(article.id)) continue
+        if (status === 'read' && filter === 'unread') {
+          readKeepRef.current.set(article.id, { ...article, readStatus: 'read' })
+        } else if (status === 'unread') {
+          readKeepRef.current.delete(article.id)
+        }
+      }
+      setArticles((current) =>
+        current.map((article) => (idSet.has(article.id) ? { ...article, readStatus: status } : article))
+      )
+      clearChecked()
+    } catch (error) {
+      toast.error(errorMessage(error))
+    }
+  }
+
+  const bulkSetStarred = async (starred: boolean): Promise<void> => {
+    const ids = [...checked]
+    if (!ids.length) return
+    try {
+      await window.api.articles.setStarredMany(ids, starred)
+      clearChecked()
+      bumpData()
+    } catch (error) {
+      toast.error(errorMessage(error))
+    }
+  }
+
+  const bulkSetLibrary = async (inLibrary: boolean): Promise<void> => {
+    const ids = [...checked]
+    if (!ids.length) return
+    try {
+      await window.api.articles.setInLibraryMany(ids, inLibrary)
+      clearChecked()
+      bumpData()
+    } catch (error) {
+      toast.error(errorMessage(error))
+    }
+  }
 
   const activeSubscription = subscriptions.find((item) => item.id === activeSubscriptionId) ?? null
 
@@ -392,11 +569,28 @@ export function DiscoverPage() {
   const classifyUntagged = async (): Promise<void> => {
     setTagging(true)
     try {
-      const result = await window.api.articles.classifyUnclassifiedDiscover()
-      if (result.reason === 'no-categories') toast.warning(t('discover.tagNoCategories'))
-      else if (result.count) toast.success(t('discover.tagQueued', { n: result.count }))
-      else toast.info(t('discover.tagNone'))
-      bumpData()
+      const ids = articles
+        .filter((article) => Boolean(article.subscriptionId) && !article.lastClassifiedAt)
+        .map((article) => article.id)
+      if (!ids.length) {
+        toast.info(t('discover.tagNone'))
+        return
+      }
+      const result = await queueDisplayedClassification(ids)
+      if (!result) {
+        toast.info(t('discover.tagNone'))
+        return
+      }
+      if (result.reason === 'no-categories') {
+        toast.warning(t('discover.tagNoCategories'))
+        return
+      }
+      if (result.jobId) {
+        for (const id of ids) attemptedClassificationRef.current.add(id)
+        toast.success(t('discover.tagQueued', { n: result.count }))
+      } else {
+        toast.info(t('discover.tagNone'))
+      }
     } catch (error) {
       toast.error(errorMessage(error))
     } finally {
@@ -458,14 +652,17 @@ export function DiscoverPage() {
   ]
 
   const markAllRead = async (): Promise<void> => {
-    const unread = articles.filter((article) => article.readStatus === 'unread')
-    if (!unread.length) return
-    if (filter === 'unread') {
-      for (const article of unread) readKeepRef.current.set(article.id, { ...article, readStatus: 'read' })
+    try {
+      const count = await window.api.articles.markAllRead(buildQuery(0))
+      if (count) toast.success(t('discover.markedAllRead', { n: count }))
+      else toast.info(t('discover.noUnread'))
+      readKeepRef.current.clear()
+      clearChecked()
+      bumpData()
+      await loadArticles()
+    } catch (error) {
+      toast.error(errorMessage(error))
     }
-    await Promise.all(unread.map((article) => window.api.articles.setRead(article.id, 'read')))
-    bumpData()
-    await loadArticles()
   }
 
   const toggleStar = async (article: Article): Promise<void> => {
@@ -485,9 +682,16 @@ export function DiscoverPage() {
   }
 
   const keepReadVisible = (article: Article): void => {
-    if (filter !== 'unread') return
-    readKeepRef.current.set(article.id, { ...article, readStatus: 'read' })
-    setArticles((current) => current.map((item) => (item.id === article.id ? { ...item, readStatus: 'read' } : item)))
+    if (filter === 'unread' && article.readStatus === 'read') {
+      readKeepRef.current.set(article.id, article)
+    } else {
+      readKeepRef.current.delete(article.id)
+    }
+    setArticles((current) =>
+      current.map((item) =>
+        item.id === article.id ? { ...item, readStatus: article.readStatus } : item
+      )
+    )
   }
 
   const addToLibrary = async (article: Article): Promise<void> => {
@@ -544,7 +748,46 @@ export function DiscoverPage() {
     }
   }
 
+  const batchContextItems = (): ContextMenuItem[] => {
+    const allRead = selectedArticles.length > 0 && selectedArticles.every((article) => article.readStatus === 'read')
+    const allStarred = selectedArticles.length > 0 && selectedArticles.every((article) => article.starred)
+    const allInLibrary = selectedArticles.length > 0 && selectedArticles.every((article) => article.inLibrary)
+    return [
+      {
+        key: 'batch-count',
+        label: t('common.selectedCount', { n: selectedArticles.length }),
+        disabled: true
+      },
+      { separator: true },
+      {
+        key: 'batch-read',
+        label: allRead ? t('discover.markUnread') : t('discover.markRead'),
+        icon: allRead ? <Circle size={12} /> : <CheckCircle2 size={12} />,
+        onSelect: () => void bulkSetRead(allRead ? 'unread' : 'read')
+      },
+      {
+        key: 'batch-star',
+        label: allStarred ? t('article.unstar') : t('article.star'),
+        icon: <Star size={12} />,
+        onSelect: () => void bulkSetStarred(!allStarred)
+      },
+      {
+        key: 'batch-library',
+        label: allInLibrary ? t('context.removeFromLibrary') : t('discover.saveToLibrary'),
+        icon: allInLibrary ? <BookMinus size={12} /> : <BookPlus size={12} />,
+        onSelect: () => void bulkSetLibrary(!allInLibrary)
+      },
+      { separator: true },
+      {
+        key: 'batch-clear',
+        label: t('common.clearSelection'),
+        onSelect: clearChecked
+      }
+    ]
+  }
+
   const contextItems = (article: Article): ContextMenuItem[] => {
+    if (checked.size > 1 && checked.has(article.id)) return batchContextItems()
     const hasPdf = article.pdfFiles.length > 0
     const canDownload = !hasPdf && (Boolean(article.doi) || /\.pdf($|\?)/i.test(article.url ?? ''))
     return [
@@ -704,7 +947,10 @@ export function DiscoverPage() {
       />
 
       <div className="flex min-h-0 flex-1">
-        <aside className="flex w-[236px] shrink-0 flex-col border-r border-border/70 bg-card/25">
+        <aside
+          style={{ width: subscriptionPane.width }}
+          className="relative flex shrink-0 flex-col border-r border-border/70 bg-card/25"
+        >
           <div className="flex gap-1 border-b border-border/60 p-2">
             {(
               [
@@ -838,6 +1084,11 @@ export function DiscoverPage() {
           <div className="border-t border-border/60 px-3 py-2 text-[10px] text-muted-foreground/70">
             {subscriptions.length ? `${subscriptions.length} ${t('common.journals')}` : t('discover.noSubscriptions')}
           </div>
+          <PaneResizeHandle
+            edge="right"
+            onPointerDown={subscriptionPane.onPointerDown}
+            onDoubleClick={subscriptionPane.reset}
+          />
         </aside>
 
         <section className="flex min-w-0 flex-1 flex-col">
@@ -1036,8 +1287,41 @@ export function DiscoverPage() {
             </div>
           ) : null}
 
+          {checked.size ? (
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-primary/20 bg-primary/[0.04] px-3 py-1.5">
+              <span className="mr-1 text-[10.5px] font-medium text-primary">
+                {t('common.selectedCount', { n: checked.size })}
+              </span>
+              <Button variant="outline" size="xs" onClick={() => void bulkSetRead('read')}>
+                {t('library.markAsRead')}
+              </Button>
+              <Button variant="outline" size="xs" onClick={() => void bulkSetRead('unread')}>
+                {t('library.markAsUnread')}
+              </Button>
+              <Button variant="outline" size="xs" onClick={() => void bulkSetStarred(true)}>
+                {t('article.star')}
+              </Button>
+              <Button variant="outline" size="xs" onClick={() => void bulkSetStarred(false)}>
+                {t('article.unstar')}
+              </Button>
+              <Button variant="outline" size="xs" onClick={() => void bulkSetLibrary(true)}>
+                {t('discover.saveToLibrary')}
+              </Button>
+              <Button variant="outline" size="xs" onClick={() => void bulkSetLibrary(false)}>
+                {t('context.removeFromLibrary')}
+              </Button>
+              <button
+                type="button"
+                className="ml-auto text-[10.5px] text-muted-foreground transition hover:text-foreground"
+                onClick={clearChecked}
+              >
+                {t('common.clearSelection')}
+              </button>
+            </div>
+          ) : null}
+
           <div data-testid="discover-list" className="min-h-0 flex-1 overflow-y-auto">
-            {loading ? (
+            {loading && !articles.length ? (
               <div className="flex h-40 items-center justify-center">
                 <Spinner />
               </div>
@@ -1050,16 +1334,37 @@ export function DiscoverPage() {
                     active={article.id === selectedId}
                     view={view}
                     interestScore={interestScores[article.id]?.score}
-                    onSelect={() => setSelectedId(article.id)}
+                    hideTags={maskedCategoryIds.has(article.id)}
+                    checked={checked.has(article.id)}
+                    onCheck={(value) => toggleChecked(article.id, value)}
+                    onShiftCheck={() => selectCheckedRange(article.id)}
+                    onSelect={(event) => handleSelectArticle(article, event)}
                     onToggleStar={() => void toggleStar(article)}
                     onToggleRead={() => void toggleRead(article)}
                     onAddToLibrary={() => void addToLibrary(article)}
                     onContextMenu={(event) => {
                       event.preventDefault()
+                      if (!checked.has(article.id)) {
+                        setChecked(new Set([article.id]))
+                        checkedAnchorRef.current = article.id
+                      }
                       setContextMenu({ x: event.clientX, y: event.clientY, article })
                     }}
                   />
                 ))}
+                {articles.length < total ? (
+                  <div className="flex items-center justify-center border-t border-border/60 px-4 py-3">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={loading}
+                      onClick={() => setVisibleLimit((current) => current + DISCOVER_PAGE_SIZE)}
+                    >
+                      {loading ? <Spinner size={13} /> : null}
+                      {t('discover.loadMore', { n: total - articles.length })}
+                    </Button>
+                  </div>
+                ) : null}
               </>
             ) : subscriptions.length === 0 ? (
               <EmptyState
@@ -1087,13 +1392,23 @@ export function DiscoverPage() {
           </div>
         </section>
 
-        <ArticleDetailPanel
-          articleId={selectedId}
-          onChanged={() => void loadArticles()}
-          onRead={keepReadVisible}
-          onClose={() => setSelectedId(null)}
-          className={cn('shrink-0', selectedId ? 'w-[400px]' : 'hidden')}
-        />
+        <div
+          style={selectedId ? { width: detailPane.width } : undefined}
+          className={cn('relative shrink-0', selectedId ? '' : 'hidden')}
+        >
+          <PaneResizeHandle
+            edge="left"
+            onPointerDown={detailPane.onPointerDown}
+            onDoubleClick={detailPane.reset}
+          />
+          <ArticleDetailPanel
+            articleId={selectedId}
+            onChanged={() => void loadArticles()}
+            onRead={keepReadVisible}
+            onClose={() => setSelectedId(null)}
+            className="h-full w-full"
+          />
+        </div>
       </div>
 
       <ContextMenu

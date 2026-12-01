@@ -31,6 +31,29 @@ function HighlightedSnippet({ text }: { text: string }) {
   )
 }
 
+function RowCheckbox({
+  checked,
+  onCheck,
+  onShiftCheck
+}: {
+  checked: boolean
+  onCheck: (value: boolean) => void
+  onShiftCheck?: () => void
+}) {
+  return (
+    <div
+      className="flex shrink-0 items-center"
+      onClick={(event) => {
+        event.stopPropagation()
+        if (event.shiftKey) onShiftCheck?.()
+      }}
+      onDoubleClick={(event) => event.stopPropagation()}
+    >
+      <Checkbox checked={checked} onCheckedChange={(value) => onCheck(value === true)} />
+    </div>
+  )
+}
+
 export type FeedView = 'list' | 'compact' | 'detailed'
 
 export function ArticleFeedItem({
@@ -38,6 +61,10 @@ export function ArticleFeedItem({
   active,
   view,
   interestScore,
+  hideTags = false,
+  checked,
+  onCheck,
+  onShiftCheck,
   onSelect,
   onToggleStar,
   onToggleRead,
@@ -48,7 +75,12 @@ export function ArticleFeedItem({
   active: boolean
   view: FeedView
   interestScore?: number | null
-  onSelect: () => void
+  /** Hide category chips while the visible batch is still being classified. */
+  hideTags?: boolean
+  checked: boolean
+  onCheck: (value: boolean) => void
+  onShiftCheck: () => void
+  onSelect: (event: MouseEvent) => void
   onToggleStar: () => void
   onToggleRead: () => void
   onAddToLibrary: () => void
@@ -58,6 +90,7 @@ export function ArticleFeedItem({
   const display = useArticleDisplay(article, { includeAbstract: view !== 'compact' })
   const unread = article.readStatus === 'unread'
   const hasPdf = article.pdfFiles.length > 0
+  const visibleCategories = hideTags ? [] : article.categories
 
   if (view === 'compact') {
     return (
@@ -70,6 +103,7 @@ export function ArticleFeedItem({
           active && 'bg-accent/50 hover:bg-accent/50'
         )}
       >
+        <RowCheckbox checked={checked} onCheck={onCheck} onShiftCheck={onShiftCheck} />
         <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', unread ? 'bg-primary' : 'bg-transparent')} />
         <div className="min-w-0 flex-1">
           <div className={cn('truncate text-[13px]', unread ? 'font-medium text-foreground' : 'text-foreground/75')}>
@@ -124,6 +158,7 @@ export function ArticleFeedItem({
     >
       {active ? <span className="absolute inset-y-2 left-0 w-[2px] rounded-full bg-primary" /> : null}
       <div className="flex items-start gap-2.5">
+        <RowCheckbox checked={checked} onCheck={onCheck} onShiftCheck={onShiftCheck} />
         <button
           type="button"
           onClick={(event) => {
@@ -174,8 +209,8 @@ export function ArticleFeedItem({
           <div className="mt-2 flex flex-wrap items-center gap-1.5">
             <InterestScoreBadge score={interestScore} />
             <TranslationBadge translated={display.translatedTitle || display.translatedAbstract} />
-            <CategoryChips categories={article.categories} max={2} />
-            {article.categories.length === 0 ? (
+            <CategoryChips categories={visibleCategories} max={2} />
+            {visibleCategories.length === 0 ? (
               <Badge variant="outline">{t('library.unclassified')}</Badge>
             ) : null}
             {article.needsReview ? <Badge variant="warning">{t('library.needsReview')}</Badge> : null}
@@ -215,6 +250,7 @@ export function ArticleTableRow({
   checked,
   onSelect,
   onCheck,
+  onShiftCheck,
   onToggleStar,
   onOpen,
   onContextMenu
@@ -222,8 +258,9 @@ export function ArticleTableRow({
   item: SearchResponseItem | { article: Article; snippet?: string }
   active: boolean
   checked: boolean
-  onSelect: () => void
+  onSelect: (event: MouseEvent) => void
   onCheck: (checked: boolean) => void
+  onShiftCheck?: () => void
   onToggleStar: () => void
   onOpen: () => void
   onContextMenu?: (event: MouseEvent) => void
@@ -250,7 +287,7 @@ export function ArticleTableRow({
         onDoubleClick={(event) => event.stopPropagation()}
         className="flex items-center justify-center"
       >
-        <Checkbox checked={checked} onCheckedChange={(value) => onCheck(value === true)} />
+        <RowCheckbox checked={checked} onCheck={onCheck} onShiftCheck={onShiftCheck} />
       </div>
       <span className={cn('h-1.5 w-1.5 rounded-full', unread ? 'bg-primary' : 'bg-transparent')} />
       <div className="min-w-0">

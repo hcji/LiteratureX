@@ -4,6 +4,7 @@ export type Language = 'zh' | 'en'
 export type ArticleSort = 'publication_date' | 'created_at' | 'title' | 'journal' | 'author' | 'smart' | 'interest'
 export type SortOrder = 'asc' | 'desc'
 export type ArticleTextLanguage = 'system' | 'zh' | 'en' | 'original'
+export type PdfReaderZoom = 'fit-width' | 'fit-page' | 'automatic'
 export type ReadStatus = 'unread' | 'reading' | 'read'
 export type ArticleSource = 'rss' | 'pdf' | 'manual' | 'doi' | 'import'
 export type ClassificationStatus = 'auto' | 'provisional' | 'needs_review' | 'confirmed' | 'rejected'
@@ -340,6 +341,13 @@ export interface AppearanceSettings {
   language: Language
   /** Language used for article titles and abstracts (machine translation is cached). */
   articleTextLanguage: ArticleTextLanguage
+  /** Default zoom mode when the built-in PDF reader opens. */
+  pdfReaderZoom: PdfReaderZoom
+}
+
+export interface BackupSettings {
+  /** Number of automatic snapshots to retain. */
+  autoCount: number
 }
 
 export interface AssistantSettings {
@@ -353,6 +361,7 @@ export interface AppSettings {
   storage: StorageSettings
   appearance: AppearanceSettings
   assistant: AssistantSettings
+  backup: BackupSettings
 }
 
 export interface SettingsPatch {
@@ -364,6 +373,7 @@ export interface SettingsPatch {
   storage?: Partial<StorageSettings>
   appearance?: Partial<AppearanceSettings>
   assistant?: Partial<AssistantSettings>
+  backup?: Partial<BackupSettings>
 }
 
 export interface JournalCandidate {
@@ -673,6 +683,14 @@ export interface PdfImportResult {
   errors: number
 }
 
+export interface ArticleMetadataRefreshResult {
+  articleId: string
+  updatedFields: string[]
+  warnings: string[]
+  usedPdf: boolean
+  sources: string[]
+}
+
 export interface PdfMetadataDraft {
   title?: string | null
   authors?: string[]
@@ -824,6 +842,23 @@ export interface CitationFormatTemplate {
   createdAt?: string | null
 }
 
+export type BrowserKind = 'chrome' | 'edge' | 'firefox'
+
+export interface BrowserExtensionInstallInfo {
+  root: string
+  chromePath: string
+  firefoxPath: string
+  guidePath: string
+  detected: Record<BrowserKind, boolean>
+}
+
+export interface BrowserOpenResult {
+  opened: boolean
+  browser: BrowserKind
+  path?: string
+  error?: string
+}
+
 export interface PluginStatus {
   version: string
   httpRunning: boolean
@@ -839,6 +874,13 @@ export interface PluginStatus {
   wordManifestPath: string
   certExists: boolean
   wordTrusted: boolean
+  token: string
+  browserExtensionPath: string
+  browserExtensionGuidePath: string
+  browserExtensionExists: boolean
+  browserExtensionPrepared: boolean
+  browserExtensionConnected: boolean
+  browserExtensionVersion: string | null
 }
 
 export interface WpsInstallResult {

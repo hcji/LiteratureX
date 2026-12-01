@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="options.css" />
+    <title>LiteratureX</title>
+  </head>
+  <body>
+    <main class="card">
+      <header class="header">
+        <img src="icons/48.png" alt="" width="28" height="28" />
+        <div>
+          <h1 data-i18n="optionsTitle"></h1>
+          <p class="hint" data-i18n="settingsHint"></p>
+        </div>
+      </header>
+      <form id="form">
+        <label class="field">
+          <span data-i18n="baseUrl"></span>
+          <input id="baseUrl" type="url" spellcheck="false" autocomplete="off" />
+        </label>
+        <label class="field">
+          <span data-i18n="token"></span>
+          <input id="token" type="password" spellcheck="false" autocomplete="off" />
+          <small data-i18n="tokenHint"></small>
+        </label>
+        <label class="checkbox">
+          <input id="autoPdf" type="checkbox" />
+          <span data-i18n="autoPdf"></span>
+        </label>
+        <div class="actions">
+          <button id="save" class="primary" type="submit" data-i18n="saveSettings"></button>
+          <button id="test" class="secondary" type="button" data-i18n="testConnection"></button>
+        </div>
+        <div id="status" class="status hidden"></div>
+      </form>
+    </main>
+    <script src="options.js"></script>
+  </body>
+</html>

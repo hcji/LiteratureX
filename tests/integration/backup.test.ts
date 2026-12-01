@@ -68,4 +68,36 @@ describe('backup and restore', () => {
     expect(list.length).toBe(1)
     expect(existsSync(list[0].path)).toBe(true)
   })
+
+  it('snapshots every three days and keeps the configured number', async () => {
+    const service = new BackupService(database, {
+      dataDir,
+      dbPath,
+      pdfDir: () => path.join(dataDir, 'pdfs'),
+      appVersion: '0.1.0'
+    })
+    const first = await service.autoSnapshot(1, new Date('2026-12-01T12:00:00Z'))
+    expect(first?.fileName).toBe('auto-2026-12-01.db')
+
+    const sameWindow = await service.autoSnapshot(1, new Date('2026-12-03T12:00:00Z'))
+    expect(sameWindow?.fileName).toBe('auto-2026-12-01.db')
+    expect((await service.listAutoBackups()).map((item) => item.fileName)).toEqual(['auto-2026-12-01.db'])
+
+    const due = await service.autoSnapshot(1, new Date('2026-12-04T12:00:00Z'))
+    expect(due?.fileName).toBe('auto-2026-12-04.db')
+    expect((await service.listAutoBackups()).map((item) => item.fileName)).toEqual(['auto-2026-12-04.db'])
+
+    await service.autoSnapshot(2, new Date('2026-12-07T12:00:00Z'))
+    const retained = (await service.listAutoBackups()).map((item) => item.fileName).sort()
+    expect(retained).toEqual(['auto-2026-12-04.db', 'auto-2026-12-07.db'])
+
+    await service.pruneAutoSnapshots(1)
+    expect((await service.listAutoBackups()).map((item) => item.fileName)).toEqual(['auto-2026-12-07.db'])
+
+    await service.deleteBackup(path.join(dataDir, 'backups', 'auto-2026-12-07.db'))
+    expect(await service.listAutoBackups()).toEqual([])
+    await expect(service.deleteBackup(path.join(dataDir, 'outside.db'))).rejects.toThrow(
+      'outside the backup folder'
+    )
+  })
 })

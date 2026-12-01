@@ -5,6 +5,8 @@ import path from 'node:path'
 import type { BackupInfo } from '@shared/types'
 import type { AppDatabase } from '../db/database'
 
+export const AUTO_BACKUP_INTERVAL_DAYS = 3
+
 interface ArchiverInstance {
   pipe: (destination: NodeJS.WritableStream) => void
   append: (source: string | Buffer, options: { name: string }) => void
@@ -109,22 +111,65 @@ export class BackupService {
     }
   }
 
-  async autoSnapshot(): Promise<BackupInfo | null> {
+  async autoSnapshot(keep = 1, now = new Date()): Promise<BackupInfo | null> {
     const dir = path.join(this.options.dataDir, 'backups')
     await fs.mkdir(dir, { recursive: true })
-    const day = new Date().toISOString().slice(0, 10)
+    const keepCount = Math.max(1, Math.min(30, Math.floor(Number(keep)) || 1))
+    const day = now.toISOString().slice(0, 10)
+    const autoPattern = /^auto-\d{4}-\d{2}-\d{2}\.db$/
+    const existing = (await fs.readdir(dir))
+      .filter((file) => autoPattern.test(file))
+      .sort()
+    const latest = existing[existing.length - 1]
+    const latestDay = latest?.slice(5, 15)
+    const due =
+      !latestDay ||
+      Date.parse(`${day}T00:00:00Z`) - Date.parse(`${latestDay}T00:00:00Z`) >=
+        AUTO_BACKUP_INTERVAL_DAYS * 24 * 60 * 60 * 1000
     const target = path.join(dir, `auto-${day}.db`)
-    if (!existsSync(target)) {
+    if (due && !existsSync(target)) {
       await this.snapshotTo(target)
     }
-    const files = (await fs.readdir(dir)).filter((file) => /^auto-.*\.db$/.test(file)).sort()
-    for (const file of files.slice(0, Math.max(0, files.length - 7))) {
+    await this.pruneAutoSnapshots(keepCount)
+    const remaining = (await fs.readdir(dir))
+      .filter((file) => autoPattern.test(file))
+      .sort()
+    const newest = remaining[remaining.length - 1]
+    if (!newest) return null
+    const newestPath = path.join(dir, newest)
+    const stat = await fs.stat(newestPath).catch(() => null)
+    return stat
+      ? {
+          path: newestPath,
+          fileName: newest,
+          size: stat.size,
+          createdAt: stat.mtime.toISOString()
+        }
+      : null
+  }
+
+  async pruneAutoSnapshots(keep: number): Promise<void> {
+    const dir = path.join(this.options.dataDir, 'backups')
+    await fs.mkdir(dir, { recursive: true })
+    const keepCount = Math.max(1, Math.min(30, Math.floor(Number(keep)) || 1))
+    const autoPattern = /^auto-\d{4}-\d{2}-\d{2}\.db$/
+    const files = (await fs.readdir(dir))
+      .filter((file) => autoPattern.test(file))
+      .sort()
+    for (const file of files.slice(0, Math.max(0, files.length - keepCount))) {
       await fs.unlink(path.join(dir, file)).catch(() => undefined)
     }
-    const stat = await fs.stat(target).catch(() => null)
-    return stat
-      ? { path: target, fileName: path.basename(target), size: stat.size, createdAt: stat.mtime.toISOString() }
-      : null
+  }
+
+  async deleteBackup(backupPath: string): Promise<void> {
+    const dir = path.resolve(path.join(this.options.dataDir, 'backups'))
+    const target = path.resolve(backupPath)
+    const relative = path.relative(dir, target)
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+      throw new Error('Backup file is outside the backup folder')
+    }
+    if (!/\.db$/i.test(target)) throw new Error('Not a backup database file')
+    await fs.unlink(target)
   }
 
   async listAutoBackups(): Promise<BackupInfo[]> {

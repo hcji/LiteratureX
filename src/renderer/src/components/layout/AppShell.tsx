@@ -4,6 +4,7 @@ import { useT } from '../../i18n'
 import { useAppStore, type Route } from '../../store/appStore'
 import { cn } from '../../lib/utils'
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip'
+import { PaneResizeHandle, useResizablePane } from '../ui/resizable-pane'
 import { DashboardPage } from '../../pages/DashboardPage'
 import { DiscoverPage } from '../../pages/DiscoverPage'
 import { LibraryPage } from '../../pages/LibraryPage'
@@ -27,6 +28,7 @@ export function AppShell() {
   const setRoute = useAppStore((state) => state.setRoute)
   const settings = useAppStore((state) => state.settings)
   const updateSettings = useAppStore((state) => state.updateSettings)
+  const navPane = useResizablePane('app-nav', 212, { min: 168, max: 340, edge: 'right' })
 
   const theme = settings?.appearance.theme ?? 'system'
   const isDark =
@@ -78,7 +80,10 @@ export function AppShell() {
 
   return (
     <div className="flex h-full bg-background text-foreground">
-      <aside className="flex w-[212px] shrink-0 flex-col bg-sidebar text-sidebar-foreground">
+      <aside
+        style={{ width: navPane.width }}
+        className="relative flex shrink-0 flex-col bg-sidebar text-sidebar-foreground"
+      >
         <div className="flex items-center gap-2.5 px-4 pb-5 pt-5">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-teal-400 to-emerald-600 text-[13px] font-bold text-white shadow-lg shadow-emerald-900/30">
             Lx
@@ -153,6 +158,13 @@ export function AppShell() {
             </Tooltip>
           </div>
         </div>
+        <PaneResizeHandle
+          edge="right"
+          onPointerDown={navPane.onPointerDown}
+          onDoubleClick={navPane.reset}
+          className="hover:bg-white/25 active:bg-white/35"
+          indicatorClassName="bg-white/20 group-hover/handle:bg-white/50"
+        />
       </aside>
 
       <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">

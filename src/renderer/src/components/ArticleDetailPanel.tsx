@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
+  AlertCircle,
   Brain,
   CheckCircle2,
   Circle,
@@ -89,6 +90,7 @@ export function ArticleDetailPanel({
   const [tab, setTab] = useState('details')
   const [classifying, setClassifying] = useState(false)
   const [downloading, setDownloading] = useState(false)
+  const [refreshingMetadata, setRefreshingMetadata] = useState(false)
   const [noteText, setNoteText] = useState('')
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null)
   const [editingNoteText, setEditingNoteText] = useState('')
@@ -146,10 +148,9 @@ export function ArticleDetailPanel({
       void window.api.articles.setRead(article.id, 'read').then(() => {
         setArticle((current) => (current ? { ...current, readStatus: 'read' } : current))
         onRead?.({ ...article, readStatus: 'read' })
-        bumpData()
       })
     }
-  }, [article, bumpData, onRead])
+  }, [article, onRead])
 
   const refresh = async (): Promise<void> => {
     await reload()
@@ -169,7 +170,7 @@ export function ArticleDetailPanel({
     const next = article.readStatus === 'unread' ? 'read' : 'unread'
     await window.api.articles.setRead(article.id, next)
     setArticle({ ...article, readStatus: next })
-    bumpData()
+    onRead?.({ ...article, readStatus: next })
   }
 
   const classify = async (): Promise<void> => {
@@ -201,6 +202,49 @@ export function ArticleDetailPanel({
       toast.error(errorMessage(error))
     } finally {
       setDownloading(false)
+    }
+  }
+
+  const metadataFieldLabel = (field: string): string => {
+    const labels: Record<string, string> = {
+      title: t('common.title'),
+      authors: t('common.authors'),
+      doi: t('common.doi'),
+      journalTitle: t('common.journal'),
+      year: t('common.year'),
+      volume: t('library.volume'),
+      issue: t('library.issue'),
+      pages: t('library.pages'),
+      abstract: t('common.abstract'),
+      keywords: t('common.keywords'),
+      publisher: t('library.publisher'),
+      publicationDate: t('library.publicationDate'),
+      articleType: t('library.articleType'),
+      url: t('library.url')
+    }
+    return labels[field] ?? field
+  }
+
+  const refreshMetadata = async (): Promise<void> => {
+    if (!article) return
+    setRefreshingMetadata(true)
+    try {
+      const result = await window.api.articles.refreshMetadata(article.id)
+      if (result.updatedFields.length) {
+        toast.success(
+          t('library.metadataRefreshed', {
+            fields: result.updatedFields.map(metadataFieldLabel).join(', ')
+          })
+        )
+      } else {
+        toast.info(t('library.metadataNoChanges'))
+      }
+      if (result.warnings.length) toast.warning(result.warnings.join(' · '), { duration: 8000 })
+      await refresh()
+    } catch (error) {
+      toast.error(errorMessage(error))
+    } finally {
+      setRefreshingMetadata(false)
     }
   }
 
@@ -513,6 +557,10 @@ export function ArticleDetailPanel({
               {t('library.downloadPdf')}
             </Button>
           ) : null}
+          <Button variant="ghost" size="sm" onClick={() => void refreshMetadata()} disabled={refreshingMetadata}>
+            {refreshingMetadata ? <Spinner size={12} /> : <RefreshCw size={13} />}
+            {refreshingMetadata ? t('library.refreshingMetadata') : t('library.refreshMetadata')}
+          </Button>
           <Button variant="ghost" size="sm" onClick={() => setEditOpen(true)}>
             <Pencil size={13} /> {t('library.editMetadata')}
           </Button>
@@ -544,6 +592,32 @@ export function ArticleDetailPanel({
         <div className="min-h-0 flex-1 overflow-y-auto">
           <TabsContent value="details" className="p-4">
             <div className="space-y-4">
+              {article &&
+              (article.needsReview ||
+                !article.doi ||
+                article.authors.length === 0 ||
+                !article.journalTitle) ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/25 bg-amber-500/[0.06] px-3 py-2">
+                  <div className="flex min-w-0 items-start gap-1.5">
+                    <AlertCircle size={13} className="mt-0.5 shrink-0 text-amber-600" />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-medium text-foreground/85">
+                        {t('library.metadataMissing')}
+                      </div>
+                      <div className="text-[10px] text-muted-foreground">{t('library.metadataMissingHint')}</div>
+                    </div>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => void refreshMetadata()}
+                    disabled={refreshingMetadata}
+                  >
+                    {refreshingMetadata ? <Spinner size={11} /> : <RefreshCw size={11} />}
+                    {t('library.refreshMetadata')}
+                  </Button>
+                </div>
+              ) : null}
               <section>
                 <h3 className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                   {t('common.abstract')}

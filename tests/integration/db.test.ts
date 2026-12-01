@@ -76,6 +76,62 @@ describe('database and article pipeline', () => {
     expect(articles.search({ scope: 'library', search: 'graph neural', limit: 10 }).total).toBe(1)
   })
 
+  it('matches authors precisely, including reversed names and initials', () => {
+    const tan = articles.create({
+      title: 'Tandem Mass Spectrometry of Protein Complexes',
+      authors: ['Chris Soon Heng Tan', 'Ka Diam Go'],
+      journalTitle: 'Science',
+      year: 2018,
+      abstract: 'Tandem mass spectrometry reveals protein interactions.'
+    })
+    articles.saveFulltext(tan.id, 'Tandem mass spectrometry and tandem affinity purification. '.repeat(20))
+    const smith = articles.create({
+      title: 'Tandem Affinity Purification Revisited',
+      authors: ['Alice Smith'],
+      journalTitle: 'Methods',
+      year: 2022,
+      abstract: 'A methods review mentioning Tan as a reagent name.'
+    })
+    const nordlund = articles.create({
+      title: 'Protein Thermal Stability',
+      authors: ['Pär Nordlund'],
+      journalTitle: 'Cell',
+      year: 2020
+    })
+    const zhang = articles.create({
+      title: '蛋白质复合物研究',
+      authors: ['张伟'],
+      journalTitle: '生物化学',
+      year: 2021
+    })
+
+    const bySurname = articles.search({ scope: 'library', search: 'Tan', limit: 10 })
+    expect(bySurname.total).toBe(1)
+    expect(bySurname.items[0].article.id).toBe(tan.id)
+    expect(bySurname.items[0].snippet).toContain('Chris Soon Heng Tan')
+
+    for (const term of ['Chris Tan', 'Tan Chris', 'C S H Tan']) {
+      const result = articles.search({ scope: 'library', search: term, limit: 10 })
+      expect(result.total, term).toBe(1)
+      expect(result.items[0].article.id, term).toBe(tan.id)
+    }
+
+    const byFullAuthor = articles.search({ scope: 'library', search: 'Alice Smith', limit: 10 })
+    expect(byFullAuthor.total).toBe(1)
+    expect(byFullAuthor.items[0].article.id).toBe(smith.id)
+
+    const byAccent = articles.search({ scope: 'library', search: 'Par Nordlund', limit: 10 })
+    expect(byAccent.total).toBe(1)
+    expect(byAccent.items[0].article.id).toBe(nordlund.id)
+
+    const byCjkAuthor = articles.search({ scope: 'library', search: '张伟', limit: 10 })
+    expect(byCjkAuthor.total).toBe(1)
+    expect(byCjkAuthor.items[0].article.id).toBe(zhang.id)
+
+    const topic = articles.search({ scope: 'library', search: 'tandem', limit: 10 })
+    expect(topic.items.some((item) => item.article.id === tan.id)).toBe(true)
+  })
+
   it('deduplicates by DOI and by normalized title', () => {
     const first = articles.create({
       title: 'A Study of Plant Metabolomics',
@@ -319,11 +375,43 @@ describe('database and article pipeline', () => {
     expect(articles.get(primary.id)?.categories.some((item) => item.categoryId === category.id)).toBe(true)
   })
 
+  it('applies dense bulk updates in one pass', () => {
+    const ids: string[] = []
+    for (let index = 0; index < 1000; index += 1) {
+      ids.push(articles.create({ title: `Bulk paper ${index}`, source: 'manual' }).id)
+    }
+
+    expect(articles.listAllIds({ scope: 'library', unreadOnly: true })).toHaveLength(1000)
+    const started = Date.now()
+    expect(articles.setReadMany(ids, 'read')).toBe(1000)
+    expect(Date.now() - started).toBeLessThan(5000)
+    expect(articles.listAllIds({ scope: 'library', unreadOnly: true })).toHaveLength(0)
+
+    articles.setStarredMany(ids, true)
+    expect(articles.list({ scope: 'library', limit: 10 }).items.every((article) => article.starred)).toBe(true)
+
+    articles.trashMany(ids)
+    expect(articles.list({ scope: 'library' }).total).toBe(0)
+    expect(articles.list({ scope: 'trash' }).total).toBe(1000)
+
+    articles.restoreMany(ids)
+    expect(articles.list({ scope: 'trash' }).total).toBe(0)
+
+    articles.deleteMany(ids.slice(0, 500))
+    expect(articles.list({ scope: 'library' }).total).toBe(500)
+  })
+
   it('never stores a plaintext API key in application_settings', () => {
     settings.update({ ai: { apiKey: 'sk-super-secret', model: 'test-model', baseUrl: 'https://example.test/v1' } })
     const raw = settings['repo'].all()
     expect(JSON.stringify(raw)).not.toContain('sk-super-secret')
     expect(settings.providerConfig().apiKey).toBe('sk-super-secret')
     expect(settings.get().ai.apiKeySet).toBe(true)
+  })
+
+  it('persists the automatic backup retention count with a default of one', () => {
+    expect(settings.get().backup.autoCount).toBe(1)
+    settings.update({ backup: { autoCount: 5 } })
+    expect(settings.get().backup.autoCount).toBe(5)
   })
 })

@@ -6,6 +6,7 @@ import type {
   AppSettings,
   Article,
   ArticleListResult,
+  ArticleMetadataRefreshResult,
   ArticlePatch,
   ArticleQuery,
   ArticleTranslation,
@@ -17,6 +18,9 @@ import type {
   AutoOrganizeOptions,
   AutoOrganizeResult,
   BackupInfo,
+  BrowserExtensionInstallInfo,
+  BrowserKind,
+  BrowserOpenResult,
   Category,
   CategoryInput,
   CategoryMergeInput,
@@ -58,6 +62,7 @@ const api = {
     openExternal: (url: string): Promise<void> => invoke('app:openExternal', url),
     openPath: (target: string): Promise<void> => invoke('app:openPath', target),
     openDataDir: (): Promise<void> => invoke('app:openDataDir'),
+    copyText: (text: string): Promise<void> => invoke('app:copyText', text),
     getPathForFile: (file: unknown): string => webUtils.getPathForFile(file as never),
     onEvent: (callback: (event: AppEvent) => void): (() => void) => {
       const listener = (_event: IpcRendererEvent, payload: AppEvent): void => callback(payload)
@@ -76,8 +81,11 @@ const api = {
     installWps: (): Promise<WpsInstallResult> => invoke('plugins:installWps'),
     uninstallWps: (): Promise<void> => invoke('plugins:uninstallWps'),
     setupWord: (): Promise<WordSetupResult> => invoke('plugins:setupWord'),
-    openFolder: (kind: 'wps' | 'word'): Promise<void> => invoke('plugins:openFolder', kind),
-    openGuide: (): Promise<void> => invoke('plugins:openGuide')
+    openFolder: (kind: 'wps' | 'word' | 'browser'): Promise<void> => invoke('plugins:openFolder', kind),
+    openGuide: (kind: 'wps' | 'word' | 'browser'): Promise<void> => invoke('plugins:openGuide', kind),
+    prepareBrowserExtension: (): Promise<BrowserExtensionInstallInfo> =>
+      invoke('plugins:prepareBrowserExtension'),
+    openBrowser: (kind: BrowserKind): Promise<BrowserOpenResult> => invoke('plugins:openBrowser', kind)
   },
   dashboard: {
     get: (): Promise<DashboardStats> => invoke('dashboard:get')
@@ -105,12 +113,24 @@ const api = {
       invoke('articles:translate', ids, language, includeAbstract),
     create: (input: CreateArticleInput): Promise<Article> => invoke('articles:create', input),
     update: (id: string, patch: ArticlePatch): Promise<Article | null> => invoke('articles:update', id, patch),
+    refreshMetadata: (id: string): Promise<ArticleMetadataRefreshResult> =>
+      invoke('articles:refreshMetadata', id),
     setRead: (id: string, status: Article['readStatus']): Promise<void> => invoke('articles:setRead', id, status),
+    setReadMany: (ids: string[], status: Article['readStatus']): Promise<number> =>
+      invoke('articles:setReadMany', ids, status),
+    markAllRead: (query: ArticleQuery): Promise<number> => invoke('articles:markAllRead', query),
     setStarred: (id: string, starred: boolean): Promise<void> => invoke('articles:setStarred', id, starred),
+    setStarredMany: (ids: string[], starred: boolean): Promise<number> =>
+      invoke('articles:setStarredMany', ids, starred),
     setInLibrary: (id: string, inLibrary: boolean): Promise<void> => invoke('articles:setInLibrary', id, inLibrary),
+    setInLibraryMany: (ids: string[], inLibrary: boolean): Promise<number> =>
+      invoke('articles:setInLibraryMany', ids, inLibrary),
     trash: (id: string): Promise<void> => invoke('articles:trash', id),
+    trashMany: (ids: string[]): Promise<number> => invoke('articles:trashMany', ids),
     restore: (id: string): Promise<void> => invoke('articles:restore', id),
+    restoreMany: (ids: string[]): Promise<number> => invoke('articles:restoreMany', ids),
     delete: (id: string): Promise<void> => invoke('articles:delete', id),
+    deleteMany: (ids: string[]): Promise<number> => invoke('articles:deleteMany', ids),
     emptyTrash: (): Promise<number> => invoke('articles:emptyTrash'),
     addNote: (articleId: string, content: string): Promise<void> => invoke('articles:addNote', articleId, content),
     updateNote: (noteId: string, content: string): Promise<void> => invoke('articles:updateNote', noteId, content),
@@ -128,6 +148,11 @@ const api = {
       jobId: string | null
       reason?: 'no-categories'
     }> => invoke('articles:classifyUnclassifiedDiscover'),
+    classifyDisplayed: (ids: string[]): Promise<{
+      count: number
+      jobId: string | null
+      reason?: 'no-categories'
+    }> => invoke('articles:classifyDisplayed', ids),
     reclassifyAll: (): Promise<string | null> => invoke('articles:reclassifyAll')
   },
   categories: {
@@ -139,6 +164,8 @@ const api = {
     suggestMerge: (ids: string[]): Promise<CategoryMergeSuggestion> => invoke('categories:suggestMerge', ids),
     merge: (ids: string[], input: CategoryMergeInput): Promise<Category> => invoke('categories:merge', ids, input),
     assign: (articleId: string, categoryId: string): Promise<void> => invoke('categories:assign', articleId, categoryId),
+    assignMany: (ids: string[], categoryId: string): Promise<number> =>
+      invoke('categories:assignMany', ids, categoryId),
     remove: (articleId: string, categoryId: string): Promise<void> => invoke('categories:remove', articleId, categoryId),
     accept: (articleId: string, categoryId: string): Promise<void> => invoke('categories:accept', articleId, categoryId)
   },
@@ -204,6 +231,7 @@ const api = {
       invoke('io:import', format),
     backup: (): Promise<BackupInfo | null> => invoke('io:backup'),
     listBackups: (): Promise<BackupInfo[]> => invoke('io:listBackups'),
+    deleteBackup: (backupPath: string): Promise<void> => invoke('io:deleteBackup', backupPath),
     restore: (): Promise<{ path: string } | null> => invoke('io:restore'),
     vacuum: (): Promise<boolean> => invoke('data:vacuum')
   }

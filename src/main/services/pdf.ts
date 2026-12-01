@@ -3,8 +3,23 @@ import { promises as fs, existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { createPdfiumDirectEngine } from '@embedpdf/engines/pdfium'
-import type { PdfFile, PdfImportResult, PdfImportResultItem, PdfMetadataDraft } from '@shared/types'
-import { extractDois, isCjk, normalizeWhitespace, stripHtml, yearFromDate } from '@shared/normalize'
+import type {
+  ArticleMetadataRefreshResult,
+  ArticlePatch,
+  PdfFile,
+  PdfImportResult,
+  PdfImportResultItem,
+  PdfMetadataDraft
+} from '@shared/types'
+import {
+  extractDois,
+  isCjk,
+  normalizeDoi,
+  normalizeTitle,
+  normalizeWhitespace,
+  stripHtml,
+  yearFromDate
+} from '@shared/normalize'
 import type { ArticleRepo } from '../db/repositories/articles'
 import type { PdfRepo } from '../db/repositories/pdfs'
 import type { HttpService } from './http'
@@ -66,6 +81,11 @@ function splitAuthors(value?: string | null): string[] {
     .filter((item) => item.length > 1 && item.length < 160)
 }
 
+function nonEmpty(value?: string | null): string | null {
+  const trimmed = value ? normalizeWhitespace(value) : ''
+  return trimmed || null
+}
+
 function extractAbstract(text: string): string | undefined {
   const strict = text.match(
     /(?:^|[^a-z])abstract[\s:.\-–]*([\s\S]{80,5000}?)(?=\b(?:keywords?|key words|introduction)\b)/i
@@ -81,35 +101,132 @@ interface PdfTextLine {
   text: string
 }
 
-function groupRuns(
-  runs: Array<{ text: string; fontSize: number; rect: { origin: { y: number } } }>
-): PdfTextLine[] {
-  const lines = new Map<number, { text: string; size: number }>()
-  for (const run of runs) {
-    const text = normalizeWhitespace(run.text)
-    if (!text) continue
-    const y = Math.round(run.rect.origin.y)
-    const size = Math.abs(run.fontSize)
-    if (!Number.isFinite(y) || !Number.isFinite(size)) continue
-    const existing = lines.get(y)
-    if (existing) {
-      existing.text += ` ${text}`
-      existing.size = Math.max(existing.size, size)
-    } else {
-      lines.set(y, { text, size })
-    }
+interface PdfRunLike {
+  text: string
+  fontSize: number
+  rect: {
+    origin: { x: number; y: number }
+    size?: { width: number; height: number }
   }
-  return [...lines.entries()]
-    .map(([y, value]) => ({ y, size: value.size, text: normalizeWhitespace(value.text) }))
+}
+
+function groupRuns(runs: PdfRunLike[]): PdfTextLine[] {
+  const prepared = runs
+    .map((run) => {
+      const fontSize = Math.abs(run.fontSize)
+      const width = Math.abs(run.rect.size?.width ?? 0)
+      const height = Math.abs(run.rect.size?.height ?? 0)
+      const rotated = height > width * 2
+      return {
+        text: normalizeWhitespace(run.text),
+        x: run.rect.origin.x,
+        y: run.rect.origin.y,
+        width,
+        size: fontSize > 2 ? fontSize : rotated ? width : height
+      }
+    })
+    .filter(
+      (run) =>
+        run.text.length > 0 &&
+        Number.isFinite(run.x) &&
+        Number.isFinite(run.y) &&
+        Number.isFinite(run.size) &&
+        run.size > 0
+    )
+
+  const lines: Array<{ x: number; right: number; y: number; size: number; text: string }> = []
+  for (const run of prepared) {
+    const tolerance = Math.max(1.5, run.size * 0.3)
+    const gapLimit = Math.max(4, run.size * 0.8)
+    let target: (typeof lines)[number] | undefined
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      const candidate = lines[index]
+      if (Math.abs(candidate.y - run.y) > tolerance) continue
+      if (run.x >= candidate.x - gapLimit && run.x <= candidate.right + gapLimit) {
+        target = candidate
+        break
+      }
+    }
+    if (!target) {
+      lines.push({ x: run.x, right: run.x + run.width, y: run.y, size: run.size, text: run.text })
+      continue
+    }
+    const gap = run.x - target.right
+    const glue = gap > Math.max(0.5, target.size * 0.15) ? ' ' : ''
+    target.text = `${target.text}${glue}${run.text}`
+    target.x = Math.min(target.x, run.x)
+    target.right = Math.max(target.right, run.x + run.width)
+    target.size = Math.max(target.size, run.size)
+  }
+  return lines
+    .map((line) => ({ y: Math.round(line.y), size: line.size, text: normalizeWhitespace(line.text) }))
     .filter((line) => line.text.length > 0)
     .sort((a, b) => a.y - b.y)
 }
 
+const GENERIC_INFO_TITLE =
+  /^(?:aaas|accepted manuscript|acm(?: digital library)?|acs publications|arxiv|article|author manuscript|biorxiv|cambridge core|cell(?: press)?|document|europe pmc|elsevier|frontiers(?: in .+)?|full text|ieee(?: xplore)?|jstor|manuscript|mdpi|medrxiv|microsoft word.*|nature|oxford academic|pdf|plos(?: one| biology| medicine| genetics| pathogens| neglected tropical diseases| computational biology)?|preprint|proceedings of the national academy of sciences(?: of the united states of america)?|pubmed(?: central)?|researchgate|rsc publishing|sage journals|science|science journals(?:\s*[—–-]\s*aaas)?|sciencedirect|springer(?:link)?|ssrn|taylor\s*&\s*francis|untitled(?: document)?|wiley(?: online library)?)$/i
+
+function isGenericInfoTitle(value: string): boolean {
+  return GENERIC_INFO_TITLE.test(normalizeWhitespace(value))
+}
+
+function compactTitle(value: string): string {
+  return normalizeTitle(value).replace(/\s+/g, '')
+}
+
+function titleAppearsInText(title: string, text: string): boolean {
+  if (!title.trim() || !text.trim()) return false
+  const page = normalizeTitle(text)
+  const compactPage = page.replace(/\s+/g, '')
+  const compact = compactTitle(title)
+  if (!compact || !compactPage) return false
+  if (compactPage.includes(compact)) return true
+  if (isCjk(title)) {
+    const chars = [...compact]
+    const pairs = chars.slice(0, -1).map((char, index) => `${char}${chars[index + 1]}`)
+    if (!pairs.length) return false
+    const hits = pairs.filter((pair) => compactPage.includes(pair)).length
+    return hits / pairs.length >= 0.6
+  }
+  const tokens = normalizeTitle(title).split(' ').filter((token) => token.length > 2)
+  if (!tokens.length) return false
+  const pageTokens = new Set(page.split(' '))
+  const hits = tokens.filter((token) => pageTokens.has(token)).length
+  return hits / tokens.length >= 0.6
+}
+
 function extractTitleFromLines(lines: PdfTextLine[]): string | undefined {
-  const candidates = lines.filter((line) => line.text.length > 8).sort((a, b) => b.size - a.size)
+  const candidates = lines.filter(
+    (line) => line.text.length > 8 && /[A-Za-z\u3400-\u9fff]/.test(line.text)
+  )
   if (!candidates.length) return undefined
-  const best = candidates[0]
-  return best.text.length > 15 ? best.text : undefined
+  let best = candidates[0]
+  for (const line of candidates) {
+    if (line.size > best.size || (line.size === best.size && line.y < best.y)) best = line
+  }
+  const threshold = Math.max(best.size * 0.9, best.size - 2)
+  const ordered = lines
+    .filter((line) => line.size >= threshold && line.text.length > 0)
+    .sort((a, b) => a.y - b.y)
+  const index = ordered.indexOf(best)
+  if (index < 0) return undefined
+  const maxGap = Math.max(best.size * 1.8, 12)
+  let start = index
+  let end = index
+  while (start > 0 && ordered[start].y - ordered[start - 1].y <= maxGap) start -= 1
+  while (end < ordered.length - 1 && ordered[end + 1].y - ordered[end].y <= maxGap) end += 1
+  let title = ''
+  for (const line of ordered.slice(start, end + 1)) {
+    const part = line.text.trim()
+    if (!part) continue
+    if (!title) title = part
+    else if (/[-\u2010\u2011]$/.test(title)) title = `${title.slice(0, -1)}${part}`
+    else title = `${title} ${part}`
+  }
+  title = normalizeWhitespace(title)
+  if (title.length <= 15) return undefined
+  return title.length > 400 ? `${title.slice(0, 399).trimEnd()}…` : title
 }
 
 function extractCitation(lines: PdfTextLine[]): {
@@ -119,8 +236,25 @@ function extractCitation(lines: PdfTextLine[]): {
   issue?: string
   pagesRange?: string
 } {
-  for (const line of lines.slice(0, 30)) {
-    if (/doi|http|abstract|keywords/i.test(line.text)) continue
+  for (const line of lines) {
+    if (line.text.length > 160) continue
+    if (/doi|https?:|abstract|keywords/i.test(line.text)) continue
+    const citation = line.text.replace(/^.*?\bet al\.,?\s*/i, '').trim()
+    const modern = citation.match(
+      /^([A-Z][A-Za-z&.:'’()\- ]{2,80}?)\s+(\d{1,4})(?:\s*\((\d+)\))?\s*,\s*([0-9]+\s*[-–]\s*[0-9]+|[0-9]+)\s*\((\d{4})\)/
+    )
+    if (modern) {
+      const journalTitle = normalizeWhitespace(modern[1])
+      if (journalTitle.length >= 3) {
+        return {
+          journalTitle,
+          year: Number(modern[5]),
+          volume: modern[2],
+          issue: modern[3],
+          pagesRange: modern[4].replace(/\s+/g, '')
+        }
+      }
+    }
     const match = line.text.match(
       /([A-Z][A-Za-z&.:'’()\- ]{3,90}?),\s*((?:19|20)\d{2})(?:,\s*(\d+))?(?:\s*\((\d+)\))?(?:\s*,\s*([0-9]+\s*[-–]\s*[0-9]+|[0-9]+))?/
     )
@@ -171,7 +305,7 @@ export class PdfService {
 
   async importPaths(
     paths: string[],
-    options: { mode?: 'managed' | 'linked'; articleId?: string } = {},
+    options: { mode?: 'managed' | 'linked'; articleId?: string; sourceUrl?: string } = {},
     onProgress?: (progress: PdfImportProgress) => void
   ): Promise<PdfImportResult> {
     const items: PdfImportResultItem[] = []
@@ -236,7 +370,7 @@ export class PdfService {
 
   async importOne(
     filePath: string,
-    options: { mode?: 'managed' | 'linked'; articleId?: string } = {}
+    options: { mode?: 'managed' | 'linked'; articleId?: string; sourceUrl?: string } = {}
   ): Promise<PdfImportResultItem> {
     const fileName = path.basename(filePath)
     try {
@@ -376,7 +510,8 @@ export class PdfService {
         filePath: storedPath,
         storageMode: mode,
         sha256,
-        size: buffer.byteLength
+        size: buffer.byteLength,
+        sourceUrl: options.sourceUrl ?? null
       })
       this.deps.pdfs.updateExtraction(pdf.id, {
         pageCount: extracted.pageCount,
@@ -472,7 +607,7 @@ export class PdfService {
       const pages: string[] = []
       let fullText = ''
       const pageLimit = Math.min(doc.pageCount, MAX_PAGES)
-      let firstRuns: Array<{ text: string; fontSize: number; rect: { origin: { y: number } } }> = []
+      let firstRuns: PdfRunLike[] = []
       for (let index = 0; index < pageLimit; index += 1) {
         const { runs } = await engine.getPageTextRuns(doc, doc.pages[index]).toPromise()
         if (index === 0) firstRuns = runs
@@ -506,10 +641,13 @@ export class PdfService {
         : {}
       const infoTitle = typeof info.Title === 'string' ? normalizeWhitespace(stripHtml(info.Title)) : ''
       const firstLines = groupRuns(firstRuns)
-      const title =
-        infoTitle && infoTitle.length > 8 && !/untitled|microsoft word|pdf/i.test(infoTitle)
-          ? infoTitle
-          : extractTitleFromLines(firstLines)
+      const textTitle = extractTitleFromLines(firstLines)
+      const pageText = pages[0] ?? ''
+      const infoTitleAppears = titleAppearsInText(infoTitle, pageText)
+      const textTitleAppears = textTitle ? titleAppearsInText(textTitle, pageText) : false
+      const preferTextTitle =
+        Boolean(textTitle) && (isGenericInfoTitle(infoTitle) || (textTitleAppears && !infoTitleAppears))
+      const title = preferTextTitle ? textTitle : infoTitle.length > 8 ? infoTitle : textTitle
       const authorValue =
         (typeof info.Author === 'string' ? info.Author : '') ||
         (typeof info.author === 'string' ? (info.author as string) : '')
@@ -517,8 +655,8 @@ export class PdfService {
       const doi = extractDois(`${fullText.slice(0, 20000)} ${String(info.Subject ?? '')} ${keywordsValue}`)[0] ?? null
       const citation = extractCitation(firstLines)
       const year =
-        yearFromDate(typeof info.CreationDate === 'string' ? info.CreationDate : null) ??
         citation.year ??
+        yearFromDate(typeof info.CreationDate === 'string' ? info.CreationDate : null) ??
         yearFromDate(fullText.slice(0, 20000))
       return {
         text: fullText,
@@ -605,6 +743,248 @@ export class PdfService {
     }
     this.deps.onPdfChanged?.()
     return { pdf: this.deps.pdfs.get(pdf.id) ?? pdf }
+  }
+
+  async refreshArticleMetadata(articleId: string): Promise<ArticleMetadataRefreshResult> {
+    const article = this.deps.articles.get(articleId)
+    if (!article) throw new Error('Article not found')
+    const warnings: string[] = []
+    const updatedFields: string[] = []
+    const pdf = article.pdfFiles.find((file) => file.extractionStatus !== 'error') ?? article.pdfFiles[0]
+    let extracted: ExtractedPdf | null = null
+    if (pdf) {
+      try {
+        extracted = await this.extract(await fs.readFile(pdf.filePath))
+      } catch (error) {
+        warnings.push(`PDF extraction failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    } else {
+      warnings.push('No PDF is attached; metadata was refreshed from DOI/title lookups only.')
+    }
+
+    const offline = process.env['LITERATUREX_OFFLINE'] === '1'
+    const lookupTitle = nonEmpty(extracted?.title) ?? nonEmpty(article.title)
+    const lookupDoi = normalizeDoi(extracted?.doi ?? article.doi ?? null)
+    let enrichment: Awaited<ReturnType<MetadataService['enrich']>> = null
+    if (!offline) {
+      try {
+        enrichment = await this.deps.metadata.enrich({
+          title: lookupTitle,
+          doi: lookupDoi,
+          abstract: nonEmpty(extracted?.abstract) ?? nonEmpty(article.abstract),
+          authors: extracted?.authors?.length ? extracted.authors : article.authors.map((author) => author.name),
+          year: extracted?.year ?? article.year ?? null
+        })
+      } catch (error) {
+        warnings.push(`Metadata lookup failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    const record = enrichment?.record ?? null
+    const missingCore =
+      !record ||
+      !(record.title || extracted?.title) ||
+      !(record.authors?.length || extracted?.authors?.length) ||
+      !(record.abstract || extracted?.abstract) ||
+      !(record.doi || extracted?.doi) ||
+      !(record.journalTitle || extracted?.journalTitle)
+    let llmMetadata: PdfMetadataDraft | null = null
+    if (!offline && this.deps.extractMetadata && (extracted?.text.trim().length ?? 0) >= 200 && missingCore) {
+      try {
+        const llmText = (extracted?.pages.slice(0, 3).join('\n') || extracted?.text || '').slice(0, 24000)
+        llmMetadata = await this.deps.extractMetadata({
+          text: llmText,
+          fileName: path.basename(pdf?.filePath ?? 'article.pdf')
+        })
+      } catch (error) {
+        warnings.push(`LLM metadata fallback failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+
+    const edited = new Set(article.userEditedFields ?? [])
+    const currentConfidence = article.metadataConfidence ?? {}
+    const patch: ArticlePatch = {}
+
+    const candidateTitle =
+      nonEmpty(record?.title) ?? nonEmpty(llmMetadata?.title) ?? nonEmpty(extracted?.title)
+    if (candidateTitle && !edited.has('title')) {
+      const shouldReplace =
+        !article.title.trim() ||
+        isGenericInfoTitle(article.title) ||
+        (currentConfidence.title ?? 0) < 0.55
+      if (shouldReplace && normalizeTitle(candidateTitle) !== normalizeTitle(article.title)) {
+        patch.title = candidateTitle
+        updatedFields.push('title')
+      }
+    }
+
+    const candidateDoi = normalizeDoi(record?.doi ?? llmMetadata?.doi ?? extracted?.doi ?? null)
+    if (candidateDoi && !edited.has('doi')) {
+      const currentDoi = normalizeDoi(article.doi)
+      const owner = this.deps.articles.findRowByDoi(candidateDoi)
+      if (owner && owner.id !== articleId) {
+        warnings.push(`DOI ${candidateDoi} already belongs to another article in the library.`)
+      } else if (!currentDoi) {
+        patch.doi = candidateDoi
+        updatedFields.push('doi')
+      } else if (currentDoi !== candidateDoi) {
+        warnings.push(`DOI mismatch: stored ${article.doi}, lookup returned ${candidateDoi}`)
+      }
+    }
+
+    const candidateJournal =
+      nonEmpty(record?.journalTitle) ?? nonEmpty(llmMetadata?.journalTitle) ?? nonEmpty(extracted?.journalTitle)
+    if (candidateJournal && !edited.has('journalTitle') && !article.journalTitle) {
+      patch.journalTitle = candidateJournal
+      updatedFields.push('journalTitle')
+    }
+
+    const candidateYear =
+      record?.year ??
+      llmMetadata?.year ??
+      extracted?.year ??
+      yearFromDate(record?.publicationDate ?? null)
+    if (candidateYear && !edited.has('year') && !article.year) {
+      patch.year = candidateYear
+      updatedFields.push('year')
+    }
+
+    const candidateVolume = nonEmpty(record?.volume) ?? nonEmpty(llmMetadata?.volume) ?? nonEmpty(extracted?.volume)
+    if (candidateVolume && !edited.has('volume') && !article.volume) {
+      patch.volume = candidateVolume
+      updatedFields.push('volume')
+    }
+    const candidateIssue = nonEmpty(record?.issue) ?? nonEmpty(llmMetadata?.issue) ?? nonEmpty(extracted?.issue)
+    if (candidateIssue && !edited.has('issue') && !article.issue) {
+      patch.issue = candidateIssue
+      updatedFields.push('issue')
+    }
+    const candidatePages = nonEmpty(record?.pages) ?? nonEmpty(llmMetadata?.pages) ?? nonEmpty(extracted?.pagesRange)
+    if (candidatePages && !edited.has('pages') && !article.pages) {
+      patch.pages = candidatePages
+      updatedFields.push('pages')
+    }
+    const candidatePublisher = nonEmpty(record?.publisher)
+    if (candidatePublisher && !edited.has('publisher') && !article.publisher) {
+      patch.publisher = candidatePublisher
+      updatedFields.push('publisher')
+    }
+    const candidatePublicationDate = nonEmpty(record?.publicationDate)
+    if (candidatePublicationDate && !edited.has('publicationDate') && !article.publicationDate) {
+      patch.publicationDate = candidatePublicationDate
+      updatedFields.push('publicationDate')
+    }
+    const candidateArticleType = nonEmpty(record?.articleType) ?? nonEmpty(llmMetadata?.articleType)
+    if (candidateArticleType && !edited.has('articleType') && !article.articleType) {
+      patch.articleType = candidateArticleType
+      updatedFields.push('articleType')
+    }
+    const candidateUrl = nonEmpty(record?.url)
+    if (candidateUrl && !edited.has('url') && !article.url) {
+      patch.url = candidateUrl
+      updatedFields.push('url')
+    }
+
+    const candidateAuthors = record?.authors?.length
+      ? record.authors
+      : llmMetadata?.authors?.length
+        ? llmMetadata.authors
+        : extracted?.authors ?? []
+    if (candidateAuthors.length && !edited.has('authors') && article.authors.length === 0) {
+      patch.authors = candidateAuthors
+      updatedFields.push('authors')
+    }
+
+    const candidateAbstract = [
+      nonEmpty(record?.abstract),
+      nonEmpty(llmMetadata?.abstract),
+      nonEmpty(extracted?.abstract)
+    ]
+      .filter((value): value is string => Boolean(value))
+      .sort((left, right) => right.length - left.length)[0]
+    if (
+      candidateAbstract &&
+      !edited.has('abstract') &&
+      (!article.abstract || candidateAbstract.length > article.abstract.length * 1.25)
+    ) {
+      patch.abstract = candidateAbstract
+      updatedFields.push('abstract')
+    }
+
+    const candidateKeywords = [
+      ...new Set([
+        ...(record?.keywords ?? []),
+        ...(llmMetadata?.keywords ?? []),
+        ...(extracted?.keywords ?? []),
+        ...(article.keywords ?? [])
+      ])
+    ]
+      .map((keyword) => keyword.trim())
+      .filter(Boolean)
+      .slice(0, 50)
+    if (candidateKeywords.length > article.keywords.length && !edited.has('keywords')) {
+      patch.keywords = candidateKeywords
+      updatedFields.push('keywords')
+    }
+
+    const confidence: Record<string, number> = { ...currentConfidence }
+    if (candidateTitle) {
+      confidence.title = record?.title
+        ? (enrichment?.confidence.title ?? 0.8)
+        : llmMetadata?.title
+          ? 0.55
+          : 0.5
+    }
+    if (candidateDoi) {
+      confidence.doi = record?.doi ? (enrichment?.confidence.doi ?? 1) : llmMetadata?.doi ? 0.6 : 0.7
+    }
+    if (candidateAuthors.length) {
+      confidence.authors = record?.authors?.length
+        ? (enrichment?.confidence.authors ?? 0.7)
+        : llmMetadata?.authors?.length
+          ? 0.55
+          : 0.5
+    }
+    if (candidateJournal) {
+      confidence.journal = record?.journalTitle
+        ? (enrichment?.confidence.journalTitle ?? 0.7)
+        : llmMetadata?.journalTitle
+          ? 0.55
+          : 0.5
+    }
+    if (candidateYear) {
+      confidence.year = record?.year ? 0.9 : llmMetadata?.year ? 0.6 : 0.5
+    }
+
+    const finalDoi = patch.doi !== undefined ? patch.doi : article.doi
+    const finalJournal = patch.journalTitle !== undefined ? patch.journalTitle : article.journalTitle
+    const finalYear = patch.year !== undefined ? patch.year : article.year
+    const needsReview = !finalDoi || !finalJournal || !finalYear
+    const confidenceChanged =
+      JSON.stringify(confidence) !== JSON.stringify(article.metadataConfidence ?? {})
+    if (updatedFields.length || confidenceChanged || needsReview !== article.needsReview) {
+      this.deps.articles.update(articleId, { ...patch, metadataConfidence: confidence, needsReview }, false)
+    }
+
+    if (extracted?.text.trim()) {
+      const existing = this.deps.articles.getFulltext(articleId)
+      if (!existing || extracted.text.length > existing.text.length * 1.05) {
+        this.deps.articles.saveFulltext(articleId, extracted.text, extracted.pages)
+      }
+    }
+
+    if (updatedFields.length && this.deps.settings.get().ai.autoClassify) {
+      this.deps.onNewArticles?.([articleId])
+    }
+    if (!updatedFields.length) {
+      warnings.push('No new metadata fields were found.')
+    }
+    return {
+      articleId,
+      updatedFields,
+      warnings,
+      usedPdf: Boolean(pdf),
+      sources: enrichment?.sources ?? []
+    }
   }
 
   async deletePdf(pdfId: string, deleteManagedFile = false): Promise<void> {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { MouseEvent } from 'react'
 import { toast } from 'sonner'
 import {
   ArrowDown,
@@ -19,6 +20,7 @@ import {
   Gauge,
   Info,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   Sparkles,
@@ -46,6 +48,7 @@ import { MatchEvaluationDialog } from '../components/MatchEvaluationDialog'
 import { Checkbox } from '../components/ui/primitives'
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover'
 import { ContextMenu, type ContextMenuItem } from '../components/ui/context-menu'
+import { PaneResizeHandle, useResizablePane } from '../components/ui/resizable-pane'
 import {
   Dialog,
   DialogBody,
@@ -132,6 +135,9 @@ export function LibraryPage() {
   const [dragActive, setDragActive] = useState(false)
   const [importing, setImporting] = useState(false)
   const dragCounter = useRef(0)
+  const checkedAnchorRef = useRef<string | null>(null)
+  const filterPane = useResizablePane('library-filters', 218, { min: 170, max: 380, edge: 'right' })
+  const detailPane = useResizablePane('library-detail', 400, { min: 320, max: 720, edge: 'left' })
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(search.trim()), 320)
@@ -250,9 +256,43 @@ export function LibraryPage() {
       else next.delete(id)
       return next
     })
+    checkedAnchorRef.current = id
   }
 
-  const clearSelection = (): void => setChecked(new Set())
+  const selectCheckedRange = (targetId: string): void => {
+    const ids = items.map((item) => item.article.id)
+    const targetIndex = ids.indexOf(targetId)
+    if (targetIndex < 0) return
+    const anchorIndex = checkedAnchorRef.current ? ids.indexOf(checkedAnchorRef.current) : -1
+    if (anchorIndex < 0) {
+      toggleChecked(targetId, true)
+      return
+    }
+    const [start, end] = anchorIndex <= targetIndex ? [anchorIndex, targetIndex] : [targetIndex, anchorIndex]
+    setChecked((current) => {
+      const next = new Set(current)
+      for (let index = start; index <= end; index += 1) next.add(ids[index])
+      return next
+    })
+  }
+
+  const handleRowSelect = (articleId: string, event: MouseEvent): void => {
+    if (event.shiftKey) {
+      selectCheckedRange(articleId)
+      return
+    }
+    if (event.ctrlKey || event.metaKey) {
+      toggleChecked(articleId, !checked.has(articleId))
+      return
+    }
+    checkedAnchorRef.current = articleId
+    setSelectedId(articleId)
+  }
+
+  const clearSelection = (): void => {
+    setChecked(new Set())
+    checkedAnchorRef.current = null
+  }
 
   const selectScope = (next: LibraryScope, catId?: string): void => {
     setScope(next)
@@ -308,26 +348,67 @@ export function LibraryPage() {
     [items, checked]
   )
 
+  const applyReadStatus = useCallback(
+    (ids: string[], status: Article['readStatus']): void => {
+      const idSet = new Set(ids)
+      let unreadDelta = 0
+      for (const item of items) {
+        if (!idSet.has(item.article.id)) continue
+        if (item.article.readStatus === 'unread' && status !== 'unread') unreadDelta -= 1
+        else if (item.article.readStatus !== 'unread' && status === 'unread') unreadDelta += 1
+      }
+      setItems((current) =>
+        current.map((item) =>
+          idSet.has(item.article.id)
+            ? { ...item, article: { ...item.article, readStatus: status } }
+            : item
+        )
+      )
+      if (unreadDelta) {
+        setStats((current) =>
+          current ? { ...current, unread: Math.max(0, current.unread + unreadDelta) } : current
+        )
+      }
+    },
+    [items]
+  )
+
   const bulkMarkRead = async (status: 'read' | 'unread'): Promise<void> => {
-    await Promise.all(selectedArticles.map((article) => window.api.articles.setRead(article.id, status)))
+    const ids = selectedArticles.map((article) => article.id)
+    if (!ids.length) return
+    await window.api.articles.setReadMany(ids, status)
+    applyReadStatus(ids, status)
+    clearSelection()
+  }
+
+  const bulkStar = async (starred: boolean): Promise<void> => {
+    const ids = selectedArticles.map((article) => article.id)
+    if (!ids.length) return
+    await window.api.articles.setStarredMany(ids, starred)
     clearSelection()
     bumpData()
   }
 
   const bulkTrash = async (): Promise<void> => {
-    await Promise.all(selectedArticles.map((article) => window.api.articles.trash(article.id)))
+    const ids = selectedArticles.map((article) => article.id)
+    if (!ids.length) return
+    await window.api.articles.trashMany(ids)
     clearSelection()
     bumpData()
   }
 
   const bulkDelete = async (): Promise<void> => {
-    await Promise.all(selectedArticles.map((article) => window.api.articles.delete(article.id)))
+    const ids = selectedArticles.map((article) => article.id)
+    if (!ids.length) return
+    await window.api.articles.deleteMany(ids)
     clearSelection()
     bumpData()
   }
 
   const bulkRestore = async (): Promise<void> => {
-    await Promise.all(selectedArticles.map((article) => window.api.articles.restore(article.id)))
+    const ids = selectedArticles.map((article) => article.id)
+    if (!ids.length) return
+    await window.api.articles.restoreMany(ids)
     clearSelection()
     bumpData()
   }
@@ -342,6 +423,38 @@ export function LibraryPage() {
     const jobId = await window.api.articles.classifyBatch(ids, true)
     if (jobId) toast.success(t('library.bulkClassifyStarted', { n: ids.length }))
     clearSelection()
+  }
+
+  const bulkRefreshMetadata = async (): Promise<void> => {
+    const targets = selectedArticles.filter(
+      (article) => article.needsReview || !article.doi || article.authors.length === 0 || !article.journalTitle
+    )
+    if (!targets.length) {
+      toast.info(t('library.metadataNoMissingSelected'))
+      return
+    }
+    const toastId = toast.loading(t('library.refreshingMetadata'))
+    let refreshed = 0
+    const warnings: string[] = []
+    const failures: string[] = []
+    for (const article of targets) {
+      try {
+        const result = await window.api.articles.refreshMetadata(article.id)
+        if (result.updatedFields.length) refreshed += 1
+        warnings.push(...result.warnings)
+      } catch (error) {
+        failures.push(`${article.title}: ${errorMessage(error)}`)
+      }
+    }
+    if (refreshed) toast.success(t('library.metadataRefreshedSelected', { n: refreshed }), { id: toastId })
+    else toast.info(t('library.metadataNoChanges'), { id: toastId })
+    const uniqueWarnings = [...new Set(warnings)]
+    if (uniqueWarnings.length) toast.warning(uniqueWarnings.slice(0, 3).join(' · '), { duration: 8000 })
+    if (failures.length) {
+      toast.error(t('library.metadataRefreshFailed', { n: failures.length, error: failures[0] }))
+    }
+    clearSelection()
+    bumpData()
   }
 
   const organizeUnclassified = async (): Promise<void> => {
@@ -377,7 +490,9 @@ export function LibraryPage() {
   }
 
   const bulkAssign = async (targetCategoryId: string): Promise<void> => {
-    await Promise.all(selectedArticles.map((article) => window.api.categories.assign(article.id, targetCategoryId)))
+    const ids = selectedArticles.map((article) => article.id)
+    if (!ids.length) return
+    await window.api.categories.assignMany(ids, targetCategoryId)
     toast.success(t('article.manualCategoryAdded'))
     clearSelection()
     bumpData()
@@ -405,8 +520,7 @@ export function LibraryPage() {
   const toggleReadFor = async (article: Article): Promise<void> => {
     const next = article.readStatus === 'unread' ? 'read' : 'unread'
     await window.api.articles.setRead(article.id, next)
-    bumpData()
-    await load()
+    applyReadStatus([article.id], next)
   }
 
   const toggleStarFor = async (article: Article): Promise<void> => {
@@ -506,7 +620,87 @@ export function LibraryPage() {
     }
   }
 
+  const batchContextItems = (): ContextMenuItem[] => {
+    const inTrash = scope === 'trash'
+    const allRead = selectedArticles.length > 0 && selectedArticles.every((article) => article.readStatus === 'read')
+    const allStarred = selectedArticles.length > 0 && selectedArticles.every((article) => article.starred)
+    const missingMetadataCount = selectedArticles.filter(
+      (article) => article.needsReview || !article.doi || article.authors.length === 0 || !article.journalTitle
+    ).length
+    const items: ContextMenuItem[] = [
+      {
+        key: 'batch-count',
+        label: t('common.selectedCount', { n: selectedArticles.length }),
+        disabled: true
+      },
+      { separator: true }
+    ]
+    if (inTrash) {
+      items.push(
+        {
+          key: 'batch-restore',
+          label: t('common.restore'),
+          icon: <RotateCcw size={12} />,
+          onSelect: () => void bulkRestore()
+        },
+        {
+          key: 'batch-delete',
+          label: t('common.deletePermanently'),
+          icon: <Trash2 size={12} />,
+          danger: true,
+          onSelect: () => void bulkDelete()
+        }
+      )
+    } else {
+      items.push(
+        {
+          key: 'batch-read',
+          label: allRead ? t('library.markAsUnread') : t('library.markAsRead'),
+          icon: allRead ? <Circle size={12} /> : <CheckCircle2 size={12} />,
+          onSelect: () => void bulkMarkRead(allRead ? 'unread' : 'read')
+        },
+        {
+          key: 'batch-star',
+          label: allStarred ? t('article.unstar') : t('article.star'),
+          icon: <Star size={12} />,
+          onSelect: () => void bulkStar(!allStarred)
+        },
+        {
+          key: 'batch-refresh-metadata',
+          label: t('library.refreshMetadataSelected', { n: missingMetadataCount }),
+          icon: <RefreshCw size={12} />,
+          disabled: missingMetadataCount === 0,
+          onSelect: () => void bulkRefreshMetadata()
+        },
+        {
+          key: 'batch-classify',
+          label: t('library.classifySelected', { n: selectedArticles.length }),
+          icon: <Sparkles size={12} />,
+          disabled: !categories.length,
+          onSelect: () => void bulkClassify()
+        },
+        {
+          key: 'batch-export',
+          label: t('context.exportBibtex'),
+          icon: <FileDown size={12} />,
+          onSelect: () => void exportLibrary('bibtex', selectedArticles.map((article) => article.id))
+        },
+        { separator: true },
+        {
+          key: 'batch-trash',
+          label: t('library.moveToTrash'),
+          icon: <Trash2 size={12} />,
+          danger: true,
+          onSelect: () => void bulkTrash()
+        }
+      )
+    }
+    items.push({ separator: true }, { key: 'batch-clear', label: t('common.clearSelection'), onSelect: clearSelection })
+    return items
+  }
+
   const contextItems = (article: Article): ContextMenuItem[] => {
+    if (checked.size > 1 && checked.has(article.id)) return batchContextItems()
     const inTrash = scope === 'trash'
     const hasPdf = article.pdfFiles.length > 0
     const canDownload = !hasPdf && (Boolean(article.doi) || /\.pdf($|\?)/i.test(article.url ?? ''))
@@ -650,6 +844,7 @@ export function LibraryPage() {
       return
     }
     setChecked(new Set(items.map((item) => item.article.id)))
+    checkedAnchorRef.current = items.at(-1)?.article.id ?? null
   }
 
   const exportLibrary = async (format: 'bibtex' | 'ris' | 'csv' | 'json', ids?: string[]): Promise<void> => {
@@ -854,17 +1049,28 @@ export function LibraryPage() {
         <div className="flex min-h-0 flex-1">
           <PdfReaderPane metaVisible={readerMetaOpen} onToggleMeta={toggleReaderMeta} />
           {readerMetaOpen ? (
-            <ArticleDetailPanel
-              articleId={selectedId}
-              onChanged={() => void load()}
-              onClose={() => setSelectedId(null)}
-              className="w-[400px] shrink-0"
-            />
+            <div style={{ width: detailPane.width }} className="relative shrink-0">
+              <PaneResizeHandle
+                edge="left"
+                onPointerDown={detailPane.onPointerDown}
+                onDoubleClick={detailPane.reset}
+              />
+              <ArticleDetailPanel
+                articleId={selectedId}
+                onChanged={() => void load()}
+                onRead={(updated) => applyReadStatus([updated.id], updated.readStatus)}
+                onClose={() => setSelectedId(null)}
+                className="h-full w-full"
+              />
+            </div>
           ) : null}
         </div>
       ) : (
       <div className="relative flex min-h-0 flex-1">
-        <aside className="flex w-[218px] shrink-0 flex-col border-r border-border/70 bg-card/25">
+        <aside
+          style={{ width: filterPane.width }}
+          className="relative flex shrink-0 flex-col border-r border-border/70 bg-card/25"
+        >
           <div className="min-h-0 flex-1 overflow-y-auto p-2">
             <div className="space-y-0.5">
               {(
@@ -958,6 +1164,11 @@ export function LibraryPage() {
               {t('library.dragHint')}
             </div>
           </div>
+          <PaneResizeHandle
+            edge="right"
+            onPointerDown={filterPane.onPointerDown}
+            onDoubleClick={filterPane.reset}
+          />
         </aside>
 
         <section className="flex min-w-0 flex-1 flex-col">
@@ -1220,8 +1431,9 @@ export function LibraryPage() {
                     item={item}
                     active={item.article.id === selectedId}
                     checked={checked.has(item.article.id)}
-                    onSelect={() => setSelectedId(item.article.id)}
+                    onSelect={(event) => handleRowSelect(item.article.id, event)}
                     onCheck={(value) => toggleChecked(item.article.id, value)}
+                    onShiftCheck={() => selectCheckedRange(item.article.id)}
                     onToggleStar={() => {
                       void window.api.articles.setStarred(item.article.id, !item.article.starred).then(() => bumpData())
                     }}
@@ -1230,6 +1442,10 @@ export function LibraryPage() {
                     }}
                     onContextMenu={(event) => {
                       event.preventDefault()
+                      if (!checked.has(item.article.id)) {
+                        setChecked(new Set([item.article.id]))
+                        checkedAnchorRef.current = item.article.id
+                      }
                       setContextMenu({ x: event.clientX, y: event.clientY, article: item.article })
                     }}
                   />
@@ -1265,12 +1481,23 @@ export function LibraryPage() {
           </div>
         </section>
 
-        <ArticleDetailPanel
-          articleId={selectedId}
-          onChanged={() => void load()}
-          onClose={() => setSelectedId(null)}
-          className={cn('shrink-0', selectedId ? 'w-[400px]' : 'hidden')}
-        />
+        <div
+          style={selectedId ? { width: detailPane.width } : undefined}
+          className={cn('relative shrink-0', selectedId ? '' : 'hidden')}
+        >
+          <PaneResizeHandle
+            edge="left"
+            onPointerDown={detailPane.onPointerDown}
+            onDoubleClick={detailPane.reset}
+          />
+          <ArticleDetailPanel
+            articleId={selectedId}
+            onChanged={() => void load()}
+            onRead={(updated) => applyReadStatus([updated.id], updated.readStatus)}
+            onClose={() => setSelectedId(null)}
+            className="h-full w-full"
+          />
+        </div>
 
         {dragActive ? (
           <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-background/80 backdrop-blur-sm">

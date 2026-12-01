@@ -107,7 +107,8 @@ export class ClassificationQueue {
                 maxNewCategories: item.maxNewCategories,
                 includeFullText: item.includeFullText,
                 thinkingDepth: item.thinkingDepth,
-                requireAssignment: item.requireAssignment
+                requireAssignment: item.requireAssignment,
+                silent: true
               },
               report(0)
             )
@@ -120,7 +121,8 @@ export class ClassificationQueue {
                 maxNewCategories: 0,
                 includeFullText: item.includeFullText,
                 thinkingDepth: item.thinkingDepth,
-                requireAssignment: item.requireAssignment
+                requireAssignment: item.requireAssignment,
+                silent: true
               },
               report(sample.length)
             )
@@ -139,7 +141,8 @@ export class ClassificationQueue {
                 maxNewCategories: 0,
                 includeFullText: item.includeFullText,
                 thinkingDepth: item.thinkingDepth,
-                requireAssignment: item.requireAssignment
+                requireAssignment: item.requireAssignment,
+                silent: true
               },
               report(0)
             )

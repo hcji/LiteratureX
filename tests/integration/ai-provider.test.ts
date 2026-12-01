@@ -110,6 +110,48 @@ describe('OpenAI-compatible classification with mocked responses', () => {
     expect(stored?.aiSummary).toContain('natural products')
   })
 
+  it('applies low-confidence AI classifications without manual confirmation', async () => {
+    const mockFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  classifications: [
+                    {
+                      category_id: categoryId,
+                      confidence: 0.31,
+                      evidence: 'weak but relevant',
+                      matched_keywords: ['natural products'],
+                      reasoning: 'partial match'
+                    }
+                  ],
+                  summary: 'A tentative match.',
+                  research_topics: [],
+                  unmatched_topics: [],
+                  needs_human_review: true
+                })
+              }
+            }
+          ]
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    )
+    vi.stubGlobal('fetch', mockFetch)
+    const article = articles.create({
+      title: 'Tentative Natural Products Study',
+      source: 'manual'
+    })
+    const outcome = await classifier.classifyArticle(article.id, { force: true })
+    expect(outcome.classifications[0].status).toBe('auto')
+    expect(outcome.needsReview).toBe(false)
+    const stored = articles.get(article.id)
+    expect(stored?.needsReview).toBe(false)
+    expect(stored?.categories[0]?.status).toBe('auto')
+  })
+
   it('stores bilingual category keywords', () => {
     const category = categories.create({
       name: 'Bilingual Keywords',

@@ -1,0 +1,11 @@
+{
+  "extName": {
+    "message": "LiteratureX Saver"
+  },
+  "extDesc": {
+    "message": "Save scholarly articles and PDFs from the web to your local LiteratureX library."
+  },
+  "actionTitle": {
+    "message": "Save to LiteratureX"
+  }
+}

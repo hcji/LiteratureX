@@ -92,6 +92,8 @@ export class ClassifierService {
       includeFullText?: boolean
       thinkingDepth?: 'low' | 'medium-low' | 'high'
       requireAssignment?: boolean
+      /** Batch callers refresh the UI once at job end instead of after every article. */
+      silent?: boolean
     } = {}
   ): Promise<ClassifyOutcome> {
     const article = this.articles.get(articleId)
@@ -220,12 +222,9 @@ export class ClassifierService {
       const node = taxonomyById.get(item.category_id) ?? createdByTempId.get(item.category_id)
       if (!node) continue
       const confidence = Math.max(0, Math.min(1, item.confidence))
-      const status: ClassificationItem['status'] =
-        confidence >= settings.ai.thresholds.high
-          ? 'auto'
-          : confidence >= settings.ai.thresholds.medium
-            ? 'provisional'
-            : 'needs_review'
+      // AI assignments are applied directly; confidence remains visible for ranking,
+      // but classifications no longer wait for manual confirmation.
+      const status: ClassificationItem['status'] = 'auto'
       const existing = seen.get(node.id)
       if (existing && existing.confidence >= confidence) continue
       seen.set(node.id, {
@@ -239,9 +238,7 @@ export class ClassifierService {
       })
     }
     const classifications = [...seen.values()].sort((a, b) => b.confidence - a.confidence).slice(0, 12)
-    const needsReview =
-      raw.needs_human_review ||
-      classifications.some((item) => item.status === 'provisional' || item.status === 'needs_review')
+    const needsReview = false
 
     const output: ClassificationOutput = {
       classifications,
@@ -266,9 +263,10 @@ export class ClassifierService {
     const applied = this.articles.applyAiClassification(articleId, output, {
       provider: provider.id,
       model,
-      promptVersion: CLASSIFIER_PROMPT_VERSION
+      promptVersion: CLASSIFIER_PROMPT_VERSION,
+      silent: options.silent
     })
-    this.emit('articles:changed', { id: articleId, reason: 'classified' })
+    if (!options.silent) this.emit('articles:changed', { id: articleId, reason: 'classified' })
     if (fallbackReason) {
       // The fallback reason is informational; the provider id makes it explicit in the UI.
     }
@@ -296,6 +294,7 @@ export class ClassifierService {
       includeFullText?: boolean
       thinkingDepth?: 'low' | 'medium-low' | 'high'
       requireAssignment?: boolean
+      silent?: boolean
     } = {},
     onProgress?: (done: number, total: number, currentId: string) => void
   ): Promise<{ succeeded: number; failed: number; errors: string[] }> {
@@ -315,7 +314,8 @@ export class ClassifierService {
           maxNewCategories: options.allowNewCategories ? remainingNew : 0,
           includeFullText: options.includeFullText,
           thinkingDepth: options.thinkingDepth,
-          requireAssignment: options.requireAssignment
+          requireAssignment: options.requireAssignment,
+          silent: options.silent
         })
         remainingNew = Math.max(0, remainingNew - (outcome.createdCategories ?? 0))
         if (outcome.provider !== 'skipped') succeeded += 1

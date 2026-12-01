@@ -31,6 +31,7 @@ import { Spinner, Progress } from '../components/ui/feedback'
 import { EmptyState } from '../components/ui/layout-bits'
 import { Switch, Checkbox } from '../components/ui/primitives'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select'
+import { PaneResizeHandle, useResizablePane } from '../components/ui/resizable-pane'
 import { LocalizedArticleTitle } from '../components/ArticleBits'
 import {
   Dialog,
@@ -83,6 +84,8 @@ export function AssistantPage() {
   const [contextSearching, setContextSearching] = useState(false)
   const [deleteThreadTarget, setDeleteThreadTarget] = useState<AssistantThread | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const threadsPane = useResizablePane('assistant-threads', 214, { min: 170, max: 360, edge: 'right' })
+  const contextPane = useResizablePane('assistant-context', 276, { min: 220, max: 480, edge: 'left' })
 
   const loadThreads = useCallback(async () => {
     try {
@@ -250,7 +253,10 @@ export function AssistantPage() {
       />
 
       <div className="flex min-h-0 flex-1">
-        <aside className="flex w-[214px] shrink-0 flex-col border-r border-border/70 bg-card/25">
+        <aside
+          style={{ width: threadsPane.width }}
+          className="relative flex shrink-0 flex-col border-r border-border/70 bg-card/25"
+        >
           <div className="flex h-11 items-center justify-between border-b border-border/60 px-3">
             <span className="text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
               {t('assistant.threads')}
@@ -289,6 +295,11 @@ export function AssistantPage() {
           <div className="border-t border-border/60 px-3 py-2 text-[10.5px] text-muted-foreground/60">
             {settings?.ai.apiKeySet && settings.ai.model ? t('settings.aiConfigured') : t('settings.aiNotConfigured')}
           </div>
+          <PaneResizeHandle
+            edge="right"
+            onPointerDown={threadsPane.onPointerDown}
+            onDoubleClick={threadsPane.reset}
+          />
         </aside>
 
         <section className="flex min-w-0 flex-1 flex-col bg-background">
@@ -484,7 +495,10 @@ export function AssistantPage() {
           </div>
         </section>
 
-        <aside className="flex w-[276px] shrink-0 flex-col border-l border-border/70 bg-card/25">
+        <aside
+          style={{ width: contextPane.width }}
+          className="relative flex shrink-0 flex-col border-l border-border/70 bg-card/25"
+        >
           <div className="flex h-11 items-center justify-between border-b border-border/60 px-3">
             <span className="text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
               {t('assistant.context')}
@@ -566,6 +580,11 @@ export function AssistantPage() {
             </div>
             <p className="text-[9px] leading-relaxed text-muted-foreground/60">{t('assistant.fullTextHint')}</p>
           </div>
+          <PaneResizeHandle
+            edge="left"
+            onPointerDown={contextPane.onPointerDown}
+            onDoubleClick={contextPane.reset}
+          />
         </aside>
       </div>
 

@@ -84,7 +84,8 @@ export function resolveArticleTextLanguage(
   preference: ArticleTextLanguage | undefined,
   uiLanguage: Language
 ): Language | 'original' {
-  if (!preference || preference === 'system') return uiLanguage
+  if (!preference) return 'original'
+  if (preference === 'system') return uiLanguage
   if (preference === 'original') return 'original'
   return preference
 }

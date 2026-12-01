@@ -48,7 +48,12 @@ async function main() {
     const installed = await window.api.plugins.installWps()
     const after = await window.api.plugins.status()
     await window.api.plugins.uninstallWps()
-    return { httpRunning: status.httpRunning, wpsPath: installed.path, wpsInstalled: after.wpsInstalled }
+    return {
+      httpRunning: status.httpRunning,
+      wpsPath: installed.path,
+      wpsInstalled: after.wpsInstalled,
+      browserExtension: status.browserExtensionExists
+    }
   })
   console.log('plugin:', plugin)
   await page.getByRole('button', { name: '我的文库', exact: true }).click()

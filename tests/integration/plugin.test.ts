@@ -5,21 +5,40 @@ import path from 'node:path'
 import https from 'node:https'
 import { AppDatabase } from '../../src/main/db/database'
 import { ArticleRepo } from '../../src/main/db/repositories/articles'
+import { PdfRepo } from '../../src/main/db/repositories/pdfs'
+import { SettingsRepo } from '../../src/main/db/repositories/settings'
+import { PdfService } from '../../src/main/services/pdf'
 import { PluginService } from '../../src/main/services/pluginService'
+import { SettingsService } from '../../src/main/services/settings'
+import type { EnrichResult } from '../../src/main/services/metadata'
 
 const resourcesRoot = path.resolve(process.cwd(), 'resources')
+const pdfFixture = path.join(process.cwd(), 'tests', 'fixtures', 'sample.pdf')
+
+const secretBox = {
+  available: true,
+  encrypt: (value: string) => Buffer.from(value, 'utf8').toString('base64'),
+  decrypt: (value: string) => Buffer.from(value, 'base64').toString('utf8')
+}
 
 describe('office plugin service', () => {
   let dataDir: string
   let database: AppDatabase
   let articles: ArticleRepo
+  let pdfs: PdfRepo
+  let pdfService: PdfService
   let service: PluginService
   let articleId: string
+  let enrichResult: EnrichResult | null
+  let ingested: string[][]
 
   beforeEach(async () => {
     dataDir = mkdtempSync(path.join(tmpdir(), 'literaturex-plugin-'))
     database = new AppDatabase(':memory:')
     articles = new ArticleRepo(database)
+    pdfs = new PdfRepo(database)
+    enrichResult = null
+    ingested = []
     articleId = articles.create({
       title: 'Deep Learning for Tandem Mass Spectra',
       authors: ['Hongchao Ji', 'Mei Wang'],
@@ -31,12 +50,28 @@ describe('office plugin service', () => {
       doi: '10.1021/acs.jnatprod.4c00123',
       source: 'manual'
     }).id
+    const settings = new SettingsService(new SettingsRepo(database), secretBox, {
+      managedDir: path.join(dataDir, 'pdfs')
+    })
+    const metadata = { enrich: async () => enrichResult }
+    pdfService = new PdfService({
+      articles,
+      pdfs,
+      metadata: metadata as never,
+      settings,
+      http: {} as never,
+      dataDir
+    })
     service = new PluginService({
       dataDir,
       resourcesRoot,
       version: '0.1.0',
       token: 'test-plugin-token',
       articles,
+      metadata,
+      pdf: pdfService,
+      pdfs,
+      onArticlesIngested: (ids) => ingested.push(ids),
       httpPort: 0,
       httpsPort: 0,
       wpsAddonsDir: path.join(dataDir, 'jsaddons'),
@@ -84,6 +119,177 @@ describe('office plugin service', () => {
 
     const unauthorized = await fetch(`http://127.0.0.1:${status.httpPort}/api/plugin/status`)
     expect(unauthorized.status).toBe(401)
+    expect(status.token).toBe('test-plugin-token')
+    expect(status.browserExtensionPath).toContain('browser-extension')
+    expect(status.browserExtensionExists).toBe(true)
+    expect(status.browserExtensionConnected).toBe(false)
+
+    const heartbeat = await fetch(`http://127.0.0.1:${status.httpPort}/api/plugin/status`, {
+      headers: {
+        'X-LiteratureX-Token': 'test-plugin-token',
+        'X-LiteratureX-Client': 'browser-extension/1.2.3'
+      }
+    })
+    expect(heartbeat.status).toBe(200)
+    const connected = service.status()
+    expect(connected.browserExtensionConnected).toBe(true)
+    expect(connected.browserExtensionVersion).toBe('1.2.3')
+  })
+
+  it('keeps a dedicated guide for each add-in', () => {
+    expect(existsSync(service.guidePath('wps'))).toBe(true)
+    expect(existsSync(service.guidePath('word'))).toBe(true)
+    expect(service.guidePath('wps')).toContain(path.join('office-plugin', 'wps', 'GUIDE.md'))
+    expect(service.guidePath('word')).toContain(path.join('office-plugin', 'word', 'GUIDE.md'))
+    expect(existsSync(path.join(resourcesRoot, 'browser-extension', 'install.html'))).toBe(true)
+  })
+
+  it('prepares a stable browser-extension folder and detects installed browsers', async () => {
+    const info = await service.prepareBrowserExtension()
+    expect(info.root).toBe(path.join(dataDir, 'browser-extension'))
+    expect(existsSync(path.join(info.chromePath, 'manifest.json'))).toBe(true)
+    expect(existsSync(path.join(info.firefoxPath, 'manifest.json'))).toBe(true)
+    expect(existsSync(path.join(info.chromePath, 'background.js'))).toBe(true)
+    expect(existsSync(info.guidePath)).toBe(true)
+    expect(typeof info.detected.chrome).toBe('boolean')
+    expect(typeof info.detected.edge).toBe('boolean')
+    expect(typeof info.detected.firefox).toBe('boolean')
+    const status = service.status()
+    expect(status.browserExtensionPrepared).toBe(true)
+    expect(status.browserExtensionPath).toBe(info.root)
+  })
+
+  it('captures browser page metadata, enriches by DOI and merges duplicates', async () => {
+    enrichResult = {
+      record: {
+        title: 'Thermal proximity coaggregation for system-wide profiling of protein complex dynamics in cells',
+        authors: ['Chris Soon Heng Tan', 'Ka Diam Go', 'Radoslaw M. Sobota'],
+        doi: '10.1126/science.aan0346',
+        journalTitle: 'Science',
+        publisher: 'American Association for the Advancement of Science (AAAS)',
+        publicationDate: '2018-03-09',
+        year: 2018,
+        volume: '359',
+        issue: '6380',
+        pages: '1170-1177',
+        abstract: 'A proteome-wide strategy to monitor protein complex dynamics.',
+        url: 'https://doi.org/10.1126/science.aan0346',
+        articleType: 'journal-article',
+        keywords: ['protein complexes'],
+        source: 'crossref'
+      },
+      sources: ['crossref', 'openalex'],
+      confidence: { title: 1, doi: 1, authors: 1, journalTitle: 1, year: 1 }
+    }
+    const base = `http://127.0.0.1:${service.status().httpPort}/api/plugin/articles`
+    const headers = { 'X-LiteratureX-Token': 'test-plugin-token', 'Content-Type': 'application/json' }
+    const request = () =>
+      fetch(base, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          pageUrl: 'https://www.science.org/doi/10.1126/science.aan0346',
+          doi: '10.1126/science.aan0346',
+          metadata: {
+            title: 'Thermal proximity coaggregation',
+            authors: ['Page author'],
+            journalTitle: 'Science',
+            year: 2018
+          }
+        })
+      })
+
+    const first = await request()
+    expect(first.status).toBe(200)
+    const created = (await first.json()) as {
+      articleId: string
+      created: boolean
+      updated: boolean
+      title: string
+      doi: string
+      needsReview: boolean
+      warnings: string[]
+    }
+    expect(created.created).toBe(true)
+    expect(created.warnings).toEqual([])
+    expect(created.needsReview).toBe(false)
+    const article = articles.get(created.articleId)
+    expect(article?.title).toContain('Thermal proximity coaggregation')
+    expect(article?.doi).toBe('10.1126/science.aan0346')
+    expect(article?.journalTitle).toBe('Science')
+    expect(article?.volume).toBe('359')
+    expect(article?.issue).toBe('6380')
+    expect(article?.pages).toBe('1170-1177')
+    expect(article?.publisher).toContain('AAAS')
+    expect(article?.url).toBe('https://www.science.org/doi/10.1126/science.aan0346')
+    expect(article?.authors.map((author) => author.name)).toEqual([
+      'Chris Soon Heng Tan',
+      'Ka Diam Go',
+      'Radoslaw M. Sobota'
+    ])
+    expect(article?.metadataConfidence?.doi).toBe(1)
+    expect(ingested).toEqual([[created.articleId]])
+
+    const second = await request()
+    const duplicate = (await second.json()) as {
+      articleId: string
+      created: boolean
+      updated: boolean
+    }
+    expect(duplicate.created).toBe(false)
+    expect(duplicate.articleId).toBe(created.articleId)
+    expect(articles.findRowByDoi('10.1126/science.aan0346')?.id).toBe(created.articleId)
+
+    const invalid = await fetch(base, { method: 'POST', headers, body: JSON.stringify({ metadata: {} }) })
+    expect(invalid.status).toBe(400)
+  })
+
+  it('attaches browser-captured PDF bytes, is idempotent and rejects cross-article duplicates', async () => {
+    enrichResult = null
+    const base = `http://127.0.0.1:${service.status().httpPort}`
+    const pdfBytes = new Uint8Array(readFileSync(pdfFixture))
+    const upload = (targetArticleId = articleId) =>
+      fetch(
+        `${base}/api/plugin/pdf?articleId=${encodeURIComponent(targetArticleId)}&sourceUrl=${encodeURIComponent(
+          'https://example.org/paper.pdf'
+        )}`,
+        {
+          method: 'POST',
+          headers: { 'X-LiteratureX-Token': 'test-plugin-token', 'Content-Type': 'application/pdf' },
+          body: pdfBytes
+        }
+      )
+
+    const first = await upload()
+    expect(first.status).toBe(200)
+    const payload = (await first.json()) as { pdfId: string; articleId: string; duplicate: boolean }
+    expect(payload.duplicate).toBe(false)
+    expect(payload.articleId).toBe(articleId)
+    const article = articles.get(articleId)
+    expect(article?.pdfFiles).toHaveLength(1)
+    expect(article?.pdfFiles[0]?.sourceUrl).toBe('https://example.org/paper.pdf')
+
+    const again = await upload()
+    expect(again.status).toBe(200)
+    expect(((await again.json()) as { duplicate: boolean }).duplicate).toBe(true)
+
+    const other = articles.create({ title: 'Different article', doi: '10.1000/other', source: 'manual' })
+    const conflict = await fetch(
+      `${base}/api/plugin/pdf?articleId=${encodeURIComponent(other.id)}`,
+      {
+        method: 'POST',
+        headers: { 'X-LiteratureX-Token': 'test-plugin-token', 'Content-Type': 'application/pdf' },
+        body: pdfBytes
+      }
+    )
+    expect(conflict.status).toBe(409)
+
+    const notPdf = await fetch(`${base}/api/plugin/pdf`, {
+      method: 'POST',
+      headers: { 'X-LiteratureX-Token': 'test-plugin-token', 'Content-Type': 'application/pdf' },
+      body: new TextEncoder().encode('<html>not a pdf</html>')
+    })
+    expect(notPdf.status).toBe(415)
   })
 
   it('lists public citation formats and saves LLM-learned formats', async () => {

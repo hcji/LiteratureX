@@ -1,23 +1,90 @@
 import http from 'node:http'
 import https from 'node:https'
-import { promises as fs, existsSync, readFileSync } from 'node:fs'
+import { promises as fs, createWriteStream, existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { X509Certificate, randomUUID } from 'node:crypto'
 import { generate as generateCertificate } from 'selfsigned'
+import { z } from 'zod'
+import { normalizeDoi, normalizeWhitespace, yearFromDate } from '@shared/normalize'
 import type {
   Article,
+  BrowserExtensionInstallInfo,
+  BrowserKind,
+  BrowserOpenResult,
   CitationFormatTemplate,
+  CreateArticleInput,
   PluginReference,
   PluginStatus,
   WpsInstallResult,
   WordSetupResult
 } from '@shared/types'
+import { detectBrowsers, openBrowserPage } from './browserLauncher'
 import type { ArticleRepo } from '../db/repositories/articles'
+import type { PdfRepo } from '../db/repositories/pdfs'
+import type { MetadataService } from './metadata'
+import type { PdfService } from './pdf'
 
 const execFileAsync = promisify(execFile)
+
+const MAX_CAPTURE_BODY = 2 * 1024 * 1024
+const MAX_PDF_BYTES = 120 * 1024 * 1024
+const METADATA_TIMEOUT_MS = 12_000
+
+class PluginRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number
+  ) {
+    super(message)
+    this.name = 'PluginRequestError'
+  }
+}
+
+const captureSchema = z.object({
+  pageUrl: z.string().max(2000).optional(),
+  doi: z.string().max(300).optional(),
+  metadata: z
+    .object({
+      title: z.string().max(1000).optional(),
+      authors: z.array(z.string().max(300)).max(100).optional(),
+      journalTitle: z.string().max(300).optional(),
+      year: z.number().int().min(1500).max(2200).optional(),
+      publicationDate: z.string().max(40).optional(),
+      volume: z.string().max(40).optional(),
+      issue: z.string().max(40).optional(),
+      pages: z.string().max(80).optional(),
+      abstract: z.string().max(50_000).optional(),
+      publisher: z.string().max(300).optional(),
+      articleType: z.string().max(100).optional(),
+      keywords: z.array(z.string().max(100)).max(50).optional(),
+      url: z.string().max(2000).optional()
+    })
+    .optional()
+})
+
+type CaptureBody = z.infer<typeof captureSchema>
+
+function clean(value?: string | null): string | null {
+  const trimmed = value?.trim()
+  return trimmed ? trimmed : null
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error('Metadata lookup timed out')), ms)
+      })
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
 
 export interface PluginServiceOptions {
   dataDir: string
@@ -25,6 +92,10 @@ export interface PluginServiceOptions {
   version: string
   token: string
   articles: ArticleRepo
+  metadata?: Pick<MetadataService, 'enrich'>
+  pdf?: Pick<PdfService, 'importOne'>
+  pdfs?: Pick<PdfRepo, 'attachToArticle'>
+  onArticlesIngested?: (articleIds: string[]) => void
   httpPort?: number
   httpsPort?: number
   wpsAddonsDir?: string
@@ -51,6 +122,8 @@ export class PluginService {
   private readonly manifestPath: string
   private readonly wpsAddonsDir: string
   private readonly formatsPath: string
+  private extensionSeenAt = 0
+  private extensionVersion: string | null = null
 
   constructor(private readonly options: PluginServiceOptions) {
     this.httpPort = options.httpPort ?? 47831
@@ -75,6 +148,14 @@ export class PluginService {
 
   private get officeSource(): string {
     return path.join(this.options.resourcesRoot, 'office-plugin')
+  }
+
+  private get browserExtensionSource(): string {
+    return path.join(this.options.resourcesRoot, 'browser-extension')
+  }
+
+  private get browserExtensionPreparedPath(): string {
+    return path.join(this.options.dataDir, 'browser-extension')
   }
 
   async start(): Promise<void> {
@@ -208,6 +289,7 @@ export class PluginService {
           this.sendJson(response, 401, { error: 'Invalid LiteratureX plugin token' })
           return
         }
+        this.touchExtensionClient(request)
         if (pathname === '/api/plugin/status') {
           this.sendJson(response, 200, {
             name: 'LiteratureX',
@@ -275,9 +357,21 @@ export class PluginService {
           this.sendJson(response, 200, { ok: true })
           return
         }
+        if (pathname === '/api/plugin/articles' && method === 'POST') {
+          await this.captureArticle(request, response)
+          return
+        }
+        if (pathname === '/api/plugin/pdf' && method === 'POST') {
+          await this.receiveArticlePdf(request, response, url)
+          return
+        }
       }
       this.sendJson(response, 404, { error: 'Not found' })
     } catch (error) {
+      if (error instanceof PluginRequestError) {
+        this.sendJson(response, error.status, { error: error.message })
+        return
+      }
       this.sendJson(response, 500, { error: error instanceof Error ? error.message : String(error) })
     }
   }
@@ -304,6 +398,228 @@ export class PluginService {
       if (article) result.push(this.toReference(article))
     }
     return result
+  }
+
+  private touchExtensionClient(request: http.IncomingMessage): void {
+    const raw = request.headers['x-literaturex-client']
+    const value = Array.isArray(raw) ? raw[0] : raw
+    const match = typeof value === 'string' ? /^browser-extension\/(.+)$/i.exec(value) : null
+    if (!match) return
+    this.extensionSeenAt = Date.now()
+    this.extensionVersion = match[1] ?? null
+  }
+
+  private httpUrl(value?: string | null): string | null {
+    const candidate = clean(value)
+    if (!candidate) return null
+    try {
+      const parsed = new URL(candidate)
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.toString()
+    } catch {
+      /* not a valid absolute URL */
+    }
+    return null
+  }
+
+  private async captureArticle(request: http.IncomingMessage, response: http.ServerResponse): Promise<void> {
+    let body: CaptureBody
+    try {
+      body = captureSchema.parse(await this.readJsonBody(request, MAX_CAPTURE_BODY))
+    } catch (error) {
+      if (error instanceof PluginRequestError) throw error
+      if (error instanceof z.ZodError) {
+        throw new PluginRequestError(error.issues[0]?.message ?? 'Invalid capture payload', 400)
+      }
+      throw new PluginRequestError('Invalid capture payload', 400)
+    }
+    const meta = body.metadata ?? {}
+    const pageUrl = this.httpUrl(body.pageUrl ?? meta.url)
+    const doi = normalizeDoi(body.doi ?? null)
+    const titleInput = normalizeWhitespace(meta.title ?? '')
+    const offline = process.env['LITERATUREX_OFFLINE'] === '1'
+    const warnings: string[] = []
+    let enrichment: Awaited<ReturnType<MetadataService['enrich']>> = null
+    if (!offline && this.options.metadata && (doi || titleInput)) {
+      try {
+        enrichment = await withTimeout(
+          this.options.metadata.enrich({
+            title: titleInput || null,
+            doi,
+            journalTitle: clean(meta.journalTitle),
+            abstract: clean(meta.abstract),
+            authors: meta.authors ?? [],
+            year: meta.year ?? null
+          }),
+          METADATA_TIMEOUT_MS
+        )
+      } catch (error) {
+        warnings.push(`Metadata lookup failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    const record = enrichment?.record ?? null
+    const title = normalizeWhitespace(record?.title ?? titleInput)
+    if (!title) throw new PluginRequestError('A title or DOI is required', 400)
+    const resolvedDoi = clean(record?.doi) ?? doi ?? null
+    const journalTitle = clean(record?.journalTitle) ?? clean(meta.journalTitle)
+    const year = record?.year ?? meta.year ?? yearFromDate(record?.publicationDate ?? meta.publicationDate ?? null)
+    const authors = (record?.authors?.length ? record.authors : (meta.authors ?? []))
+      .map((author) => author.trim())
+      .filter((author) => author.length > 0)
+      .slice(0, 100)
+    const keywords = [...new Set([...(record?.keywords ?? []), ...(meta.keywords ?? [])].map((keyword) => keyword.trim()).filter(Boolean))].slice(0, 50)
+    const input: CreateArticleInput = {
+      title,
+      doi: resolvedDoi,
+      journalTitle,
+      publisher: clean(record?.publisher) ?? clean(meta.publisher),
+      publicationDate: clean(record?.publicationDate) ?? clean(meta.publicationDate),
+      year,
+      volume: clean(record?.volume) ?? clean(meta.volume),
+      issue: clean(record?.issue) ?? clean(meta.issue),
+      pages: clean(record?.pages) ?? clean(meta.pages),
+      abstract: clean(record?.abstract) ?? clean(meta.abstract),
+      url: pageUrl ?? clean(record?.url),
+      articleType: clean(record?.articleType) ?? clean(meta.articleType),
+      keywords,
+      authors,
+      source: resolvedDoi ? 'doi' : 'manual',
+      inLibrary: true,
+      needsReview: !resolvedDoi || !journalTitle || !year
+    }
+    const result = this.options.articles.upsertFromSource(input, { inLibrary: true, source: input.source })
+    const article = result.article
+    const confidence: Record<string, number> = {
+      title: record?.title ? (enrichment?.confidence.title ?? 0.8) : title ? 0.6 : 0,
+      doi: record?.doi ? (enrichment?.confidence.doi ?? 1) : doi ? 0.7 : 0,
+      authors: record?.authors?.length ? (enrichment?.confidence.authors ?? 0.7) : authors.length ? 0.6 : 0,
+      journal: record?.journalTitle ? (enrichment?.confidence.journalTitle ?? 0.7) : journalTitle ? 0.6 : 0,
+      year: record?.year ? (enrichment?.confidence.year ?? 0.9) : year ? 0.6 : 0
+    }
+    const needsReview = !article.doi || !article.journalTitle || !article.year
+    this.options.articles.update(article.id, { metadataConfidence: confidence, needsReview }, false)
+    if (result.created || result.updated) this.options.onArticlesIngested?.([article.id])
+    this.sendJson(response, 200, {
+      articleId: article.id,
+      created: result.created,
+      updated: result.updated,
+      title: article.title,
+      doi: article.doi ?? null,
+      needsReview,
+      warnings
+    })
+  }
+
+  private async receiveArticlePdf(
+    request: http.IncomingMessage,
+    response: http.ServerResponse,
+    url: URL
+  ): Promise<void> {
+    if (!this.options.pdf) throw new PluginRequestError('PDF import is not available', 503)
+    const articleId = clean(url.searchParams.get('articleId'))
+    if (articleId && !this.options.articles.getRow(articleId)) {
+      throw new PluginRequestError('Article not found', 404)
+    }
+    const sourceUrl = this.httpUrl((url.searchParams.get('sourceUrl') ?? '').slice(0, 2000))
+    const requestedName = clean(url.searchParams.get('fileName')) ?? 'browser-capture.pdf'
+    const fileName = requestedName.replace(/[\\/:*?"<>|]/g, ' ').slice(-180).trim() || 'browser-capture.pdf'
+    const tempDir = path.join(this.options.dataDir, '.tmp')
+    await fs.mkdir(tempDir, { recursive: true })
+    const tempPath = path.join(tempDir, `browser-${randomUUID()}.pdf`)
+    try {
+      await this.receivePdf(request, tempPath)
+      const handle = await fs.open(tempPath, 'r')
+      try {
+        const head = Buffer.alloc(5)
+        await handle.read(head, 0, 5, 0)
+        if (head.toString('latin1') !== '%PDF-') {
+          throw new PluginRequestError('The uploaded file is not a PDF', 415)
+        }
+      } finally {
+        await handle.close()
+      }
+      const item = await this.options.pdf.importOne(tempPath, {
+        mode: 'managed',
+        articleId: articleId ?? undefined,
+        sourceUrl: sourceUrl ?? undefined
+      })
+      if (item.status === 'error') {
+        if (/UNIQUE constraint failed: articles\.doi_normalized/i.test(item.error ?? '')) {
+          throw new PluginRequestError('This PDF belongs to another article already in the library', 409)
+        }
+        throw new PluginRequestError(item.error ?? 'PDF import failed', 400)
+      }
+      if (item.status === 'duplicate') {
+        if (articleId && item.pdfId && !item.articleId) {
+          if (!this.options.pdfs) throw new PluginRequestError('PDF attach is not available', 503)
+          this.options.pdfs.attachToArticle(item.pdfId, articleId)
+          this.sendJson(response, 200, {
+            pdfId: item.pdfId,
+            articleId,
+            title: item.title ?? null,
+            duplicate: true,
+            warnings: item.warnings ?? []
+          })
+          return
+        }
+        if (articleId && item.articleId && item.articleId !== articleId) {
+          throw new PluginRequestError('This PDF is already attached to another article', 409)
+        }
+        this.sendJson(response, 200, {
+          pdfId: item.pdfId ?? null,
+          articleId: item.articleId ?? articleId ?? null,
+          title: item.title ?? null,
+          duplicate: true,
+          warnings: item.warnings ?? []
+        })
+        return
+      }
+      this.sendJson(response, 200, {
+        pdfId: item.pdfId ?? null,
+        articleId: item.articleId ?? articleId ?? null,
+        title: item.title ?? null,
+        duplicate: false,
+        fileName,
+        warnings: item.warnings ?? []
+      })
+    } finally {
+      await fs.rm(tempPath, { force: true }).catch(() => undefined)
+    }
+  }
+
+  private receivePdf(request: http.IncomingMessage, targetPath: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const declared = Number(request.headers['content-length'] ?? NaN)
+      if (Number.isFinite(declared) && declared > MAX_PDF_BYTES) {
+        reject(new PluginRequestError('PDF exceeds the 120 MB limit', 413))
+        return
+      }
+      const output = createWriteStream(targetPath)
+      let size = 0
+      let settled = false
+      const fail = (error: unknown): void => {
+        if (settled) return
+        settled = true
+        output.destroy()
+        reject(error instanceof Error ? error : new Error(String(error)))
+      }
+      request.on('data', (chunk: Buffer) => {
+        size += chunk.length
+        if (size > MAX_PDF_BYTES) {
+          request.destroy()
+          fail(new PluginRequestError('PDF exceeds the 120 MB limit', 413))
+        }
+      })
+      request.on('aborted', () => fail(new PluginRequestError('Upload aborted', 400)))
+      request.on('error', fail)
+      output.on('error', fail)
+      output.on('finish', () => {
+        if (settled) return
+        settled = true
+        if (!size) reject(new PluginRequestError('The PDF body is empty', 400))
+        else resolve()
+      })
+      request.pipe(output)
+    })
   }
 
   private toReference(article: Article): PluginReference {
@@ -403,14 +719,14 @@ export class PluginService {
     await fs.writeFile(this.formatsPath, JSON.stringify(formats.slice(0, 100), null, 2), 'utf8')
   }
 
-  private readJsonBody(request: http.IncomingMessage): Promise<Record<string, unknown>> {
+  private readJsonBody(request: http.IncomingMessage, maxBytes = 1_000_000): Promise<Record<string, unknown>> {
     return new Promise((resolve, reject) => {
       let data = ''
       request.on('data', (chunk: Buffer) => {
         data += chunk.toString('utf8')
-        if (data.length > 1_000_000) {
+        if (data.length > maxBytes) {
           request.destroy()
-          reject(new Error('Request body is too large'))
+          reject(new PluginRequestError('Request body is too large', 413))
         }
       })
       request.on('end', () => {
@@ -439,12 +755,47 @@ export class PluginService {
       wordManifestExists: existsSync(this.manifestPath),
       wordManifestPath: this.manifestPath,
       certExists: existsSync(this.certPath) && existsSync(this.keyPath),
-      wordTrusted: existsSync(this.certPath) && existsSync(this.trustMarkerPath)
+      wordTrusted: existsSync(this.certPath) && existsSync(this.trustMarkerPath),
+      token: this.options.token,
+      browserExtensionPath: this.browserExtensionPath(),
+      browserExtensionGuidePath: this.browserExtensionGuidePath(),
+      browserExtensionExists: existsSync(this.browserExtensionSource),
+      browserExtensionPrepared: existsSync(this.browserExtensionPreparedPath),
+      browserExtensionConnected: Date.now() - this.extensionSeenAt < 15 * 60 * 1000,
+      browserExtensionVersion: this.extensionVersion
     }
   }
 
-  guidePath(): string {
-    return path.join(this.officeSource, 'GUIDE.md')
+  guidePath(kind: 'wps' | 'word'): string {
+    return path.join(this.officeSource, kind, 'GUIDE.md')
+  }
+
+  browserExtensionPath(): string {
+    return existsSync(this.browserExtensionPreparedPath) ? this.browserExtensionPreparedPath : this.browserExtensionSource
+  }
+
+  browserExtensionGuidePath(): string {
+    return path.join(this.browserExtensionPath(), 'install.html')
+  }
+
+  async prepareBrowserExtension(): Promise<BrowserExtensionInstallInfo> {
+    if (!existsSync(this.browserExtensionSource)) {
+      throw new Error('Browser extension files are not built')
+    }
+    const target = this.browserExtensionPreparedPath
+    await fs.mkdir(target, { recursive: true })
+    await fs.cp(this.browserExtensionSource, target, { recursive: true, force: true })
+    return {
+      root: target,
+      chromePath: path.join(target, 'chrome'),
+      firefoxPath: path.join(target, 'firefox'),
+      guidePath: path.join(target, 'install.html'),
+      detected: await detectBrowsers()
+    }
+  }
+
+  openBrowserExtensionPage(kind: BrowserKind): Promise<BrowserOpenResult> {
+    return openBrowserPage(kind)
   }
 
   async installWps(): Promise<WpsInstallResult> {

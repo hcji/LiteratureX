@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>LiteratureX 浏览器扩展安装说明</title>
+    <style>
+      :root { color-scheme: light dark; --bg:#f6f7f9; --card:#fff; --text:#16202a; --muted:#64748b; --border:#d9e0e7; --primary:#0f766e; }
+      @media (prefers-color-scheme: dark) { :root { --bg:#11161d; --card:#171e27; --text:#e6edf5; --muted:#94a3b8; --border:#2a3543; --primary:#2dd4bf; } }
+      * { box-sizing: border-box; }
+      body { margin:0; padding:32px 20px; background:var(--bg); color:var(--text); font:14px/1.7 "Segoe UI","Microsoft YaHei UI",system-ui,sans-serif; }
+      main { max-width:760px; margin:0 auto; padding:24px; background:var(--card); border:1px solid var(--border); border-radius:14px; }
+      h1 { margin:0 0 6px; font-size:20px; }
+      h2 { margin:24px 0 8px; font-size:15px; }
+      p { margin:6px 0; }
+      ol { margin:8px 0; padding-left:22px; }
+      li { margin:4px 0; }
+      code { padding:2px 5px; border-radius:5px; background:color-mix(in srgb, var(--muted) 14%, transparent); font-family:ui-monospace,Consolas,monospace; font-size:12px; }
+      .muted { color:var(--muted); font-size:12px; }
+      .note { margin-top:18px; padding:10px 12px; border-left:3px solid var(--primary); background:color-mix(in srgb, var(--primary) 7%, transparent); border-radius:0 8px 8px 0; font-size:12px; }
+      a { color:var(--primary); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>LiteratureX 浏览器扩展</h1>
+      <p class="muted">Chrome / Edge 与 Firefox · 从论文页面一键保存元数据与 PDF 到本地文库。</p>
+
+      <div class="note" style="margin-top: 14px">
+        推荐：在 LiteratureX 的「设置 → 文献插件 → 浏览器扩展」点击 <strong>安装 / 更新浏览器扩展</strong>。
+        应用会复制扩展文件、显示路径，并可直接打开对应浏览器的扩展页；按向导操作即可。
+      </div>
+
+      <h2>第 1 步：复制 Token</h2>
+      <ol>
+        <li>保持 LiteratureX 运行。</li>
+        <li>打开 <strong>设置 → 文献插件 → 浏览器扩展</strong>。</li>
+        <li>点击 <strong>复制 Token</strong>。</li>
+      </ol>
+
+      <h2>第 2 步：加载扩展</h2>
+      <p><strong>Chrome / Edge</strong></p>
+      <ol>
+        <li>打开 <code>chrome://extensions</code>（Edge 为 <code>edge://extensions</code>）。</li>
+        <li>打开右上角 <strong>开发者模式</strong>。</li>
+        <li>点击 <strong>加载已解压的扩展程序</strong>，选择本文件旁的 <code>chrome</code> 文件夹。</li>
+      </ol>
+      <p><strong>Firefox 140+</strong></p>
+      <ol>
+        <li>打开 <code>about:debugging#/runtime/this-firefox</code>。</li>
+        <li>点击 <strong>临时载入附加组件</strong>，选择 <code>firefox/manifest.json</code>。</li>
+        <li>临时载入在重启 Firefox 后失效；正式安装需要签名版本。</li>
+      </ol>
+
+      <h2>第 3 步：填写 Token</h2>
+      <ol>
+        <li>在扩展图标上右键 → <strong>选项</strong>（或在浏览器扩展管理页打开选项）。</li>
+        <li>粘贴第 1 步复制的 Token。</li>
+        <li>确认地址为 <code>http://127.0.0.1:47831</code>；如果 LiteratureX 设置页显示的是其他端口，请改成实际端口。</li>
+        <li>点击 <strong>测试连接</strong>，应显示连接成功与文库数量。</li>
+      </ol>
+
+      <h2>第 4 步：保存论文</h2>
+      <ol>
+        <li>打开论文详情页（有 <code>citation_*</code> 元数据或 DOI 的页面）。</li>
+        <li>点击工具栏上的 LiteratureX 图标，确认标题 / 期刊 / DOI。</li>
+        <li>点击 <strong>保存到 LiteratureX</strong>。检测到 PDF 时会尝试用当前浏览器登录态抓取。</li>
+        <li>也可以在 PDF 链接上右键 → <strong>保存到 LiteratureX</strong>。</li>
+      </ol>
+
+      <div class="note">
+        扩展只访问本机 <code>127.0.0.1</code> 上的 LiteratureX；文献与 PDF 不会上传到第三方。
+        订阅墙 PDF 依赖浏览器当前登录状态，抓取失败时仍会保存元数据。
+      </div>
+    </main>
+  </body>
+</html>

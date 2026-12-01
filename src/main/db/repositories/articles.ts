@@ -32,6 +32,20 @@ import {
 } from '@shared/normalize'
 import type { AppDatabase } from '../database'
 
+const BULK_CHUNK_SIZE = 500
+
+function uniqueIds(ids: string[]): string[] {
+  return [...new Set(ids.filter(Boolean))]
+}
+
+function chunkIds(ids: string[]): string[][] {
+  const chunks: string[][] = []
+  for (let index = 0; index < ids.length; index += BULK_CHUNK_SIZE) {
+    chunks.push(ids.slice(index, index + BULK_CHUNK_SIZE))
+  }
+  return chunks
+}
+
 interface ArticleRow {
   id: string
   title: string
@@ -120,6 +134,48 @@ function parseJson<T>(value: string | null, fallback: T): T {
     return JSON.parse(value) as T
   } catch {
     return fallback
+  }
+}
+
+function authorTokens(input: string): string[] {
+  return normalizeAuthorName(input)
+    .split(' ')
+    .map((token) => token.trim())
+    .filter(Boolean)
+    .filter((token) => !/^(?:jr|sr|ii|iii|iv)$/.test(token))
+    .slice(0, 8)
+}
+
+function looksLikeAuthorQuery(input: string): boolean {
+  const trimmed = input.trim()
+  if (!trimmed || trimmed.length > 120) return false
+  if (/["*():^]/.test(trimmed)) return false
+  if (/\b(?:AND|OR|NOT)\b/.test(trimmed)) return false
+  const tokens = trimmed.split(/[\s,]+/).filter(Boolean)
+  if (!tokens.length || tokens.length > 8) return false
+  return tokens.every((token) => /^[\p{L}.'’\-]+$/u.test(token))
+}
+
+function authorCondition(term: string, articleAlias = 'a'): { sql: string; params: string[] } | null {
+  const tokens = authorTokens(term)
+  if (!tokens.length) return null
+  const conditions: string[] = []
+  const params: string[] = []
+  for (const token of tokens) {
+    if (isCjk(token)) {
+      conditions.push('au.normalized_name LIKE ?')
+      params.push(`%${token}%`)
+    } else if (token.length === 1) {
+      conditions.push("(' ' || au.normalized_name || ' ') LIKE ?")
+      params.push(`% ${token}%`)
+    } else {
+      conditions.push("(' ' || au.normalized_name || ' ') LIKE ?")
+      params.push(`% ${token} %`)
+    }
+  }
+  return {
+    sql: `EXISTS (SELECT 1 FROM article_authors aa JOIN authors au ON au.id = aa.author_id WHERE aa.article_id = ${articleAlias}.id AND ${conditions.join(' AND ')})`,
+    params
   }
 }
 
@@ -629,22 +685,122 @@ export class ArticleRepo {
     this.notify('articles:changed', { id })
   }
 
-  deletePermanently(id: string): void {
-    this.database.transaction(() => {
-      const row = this.db.prepare('SELECT rowid AS rid FROM articles WHERE id = ?').get(id) as { rid: number } | undefined
-      this.db.prepare('DELETE FROM pdf_files WHERE article_id = ?').run(id)
-      this.db.prepare('DELETE FROM articles WHERE id = ?').run(id)
-      if (row) this.db.prepare('DELETE FROM article_fts WHERE rowid = ?').run(row.rid)
-      this.notify('articles:changed', { id })
+  private notifyBulk(ids: string[]): void {
+    if (ids.length) this.notify('articles:changed', { ids })
+  }
+
+  setReadMany(ids: string[], status: ReadStatus): number {
+    const unique = uniqueIds(ids)
+    if (!unique.length) return 0
+    return this.database.transaction(() => {
+      const timestamp = nowIso()
+      for (const chunk of chunkIds(unique)) {
+        const placeholders = chunk.map(() => '?').join(',')
+        this.db
+          .prepare(`UPDATE articles SET read_status = ?, updated_at = ? WHERE id IN (${placeholders})`)
+          .run(status, timestamp, ...chunk)
+        this.db
+          .prepare(
+            `INSERT INTO reading_status (article_id, status, last_viewed_at, updated_at)
+             SELECT id, ?, ?, ? FROM articles WHERE id IN (${placeholders})
+             ON CONFLICT(article_id) DO UPDATE SET status = excluded.status, last_viewed_at = excluded.last_viewed_at, updated_at = excluded.updated_at`
+          )
+          .run(status, status === 'read' ? timestamp : null, timestamp, ...chunk)
+      }
+      this.notifyBulk(unique)
+      return unique.length
     })
   }
 
-  emptyTrash(): number {
+  setStarredMany(ids: string[], starred: boolean): number {
+    const unique = uniqueIds(ids)
+    if (!unique.length) return 0
     return this.database.transaction(() => {
-      const rows = this.db.prepare('SELECT id FROM articles WHERE deleted_at IS NOT NULL').all() as Array<{ id: string }>
-      for (const row of rows) this.deletePermanently(row.id)
-      return rows.length
+      const timestamp = nowIso()
+      for (const chunk of chunkIds(unique)) {
+        this.db
+          .prepare(`UPDATE articles SET starred = ?, updated_at = ? WHERE id IN (${chunk.map(() => '?').join(',')})`)
+          .run(starred ? 1 : 0, timestamp, ...chunk)
+      }
+      this.notifyBulk(unique)
+      return unique.length
     })
+  }
+
+  setInLibraryMany(ids: string[], inLibrary: boolean): number {
+    const unique = uniqueIds(ids)
+    if (!unique.length) return 0
+    return this.database.transaction(() => {
+      const timestamp = nowIso()
+      for (const chunk of chunkIds(unique)) {
+        this.db
+          .prepare(
+            `UPDATE articles SET in_library = ?, saved_at = COALESCE(saved_at, ?), updated_at = ?
+             WHERE id IN (${chunk.map(() => '?').join(',')})`
+          )
+          .run(inLibrary ? 1 : 0, inLibrary ? timestamp : null, timestamp, ...chunk)
+      }
+      this.notifyBulk(unique)
+      return unique.length
+    })
+  }
+
+  trashMany(ids: string[]): number {
+    const unique = uniqueIds(ids)
+    if (!unique.length) return 0
+    return this.database.transaction(() => {
+      const timestamp = nowIso()
+      for (const chunk of chunkIds(unique)) {
+        this.db
+          .prepare(`UPDATE articles SET deleted_at = ?, updated_at = ? WHERE id IN (${chunk.map(() => '?').join(',')})`)
+          .run(timestamp, timestamp, ...chunk)
+      }
+      this.notifyBulk(unique)
+      return unique.length
+    })
+  }
+
+  restoreMany(ids: string[]): number {
+    const unique = uniqueIds(ids)
+    if (!unique.length) return 0
+    return this.database.transaction(() => {
+      const timestamp = nowIso()
+      for (const chunk of chunkIds(unique)) {
+        this.db
+          .prepare(`UPDATE articles SET deleted_at = NULL, updated_at = ? WHERE id IN (${chunk.map(() => '?').join(',')})`)
+          .run(timestamp, ...chunk)
+      }
+      this.notifyBulk(unique)
+      return unique.length
+    })
+  }
+
+  deleteMany(ids: string[]): number {
+    const unique = uniqueIds(ids)
+    if (!unique.length) return 0
+    return this.database.transaction(() => {
+      for (const chunk of chunkIds(unique)) {
+        const placeholders = chunk.map(() => '?').join(',')
+        const rows = this.db
+          .prepare(`SELECT rowid AS rid FROM articles WHERE id IN (${placeholders})`)
+          .all(...chunk) as Array<{ rid: number }>
+        this.db.prepare(`DELETE FROM pdf_files WHERE article_id IN (${placeholders})`).run(...chunk)
+        this.db.prepare(`DELETE FROM articles WHERE id IN (${placeholders})`).run(...chunk)
+        const deleteFts = this.db.prepare('DELETE FROM article_fts WHERE rowid = ?')
+        for (const row of rows) deleteFts.run(row.rid)
+      }
+      this.notifyBulk(unique)
+      return unique.length
+    })
+  }
+
+  deletePermanently(id: string): void {
+    this.deleteMany([id])
+  }
+
+  emptyTrash(): number {
+    const rows = this.db.prepare('SELECT id FROM articles WHERE deleted_at IS NOT NULL').all() as Array<{ id: string }>
+    return this.deleteMany(rows.map((row) => row.id))
   }
 
   addNote(articleId: string, content: string): Note {
@@ -776,7 +932,7 @@ export class ArticleRepo {
   applyAiClassification(
     articleId: string,
     output: ClassificationOutput,
-    meta: { provider: string; model: string; promptVersion: string }
+    meta: { provider: string; model: string; promptVersion: string; silent?: boolean }
   ): { preservedManual: number; applied: ArticleCategory[] } {
     return this.database.transaction(() => {
       const existing = this.db
@@ -881,38 +1037,55 @@ export class ArticleRepo {
         this.db.prepare('UPDATE articles SET keywords = ? WHERE id = ?').run(JSON.stringify(merged), articleId)
       }
       this.refreshSearchIndex(articleId)
-      this.notify('articles:changed', { id: articleId })
+      if (!meta.silent) this.notify('articles:changed', { id: articleId })
       return { preservedManual, applied: this.listArticleCategories(articleId) }
     })
   }
 
   addManualCategory(articleId: string, categoryId: string, evidence?: string | null): ArticleCategory[] {
     return this.database.transaction(() => {
-      const now = nowIso()
-      const prev = this.db
-        .prepare('SELECT * FROM article_categories WHERE article_id = ? AND category_id = ?')
-        .get(articleId, categoryId) as { id: string; status: string; confidence: number } | undefined
-      if (prev) {
-        this.db
-          .prepare(
-            "UPDATE article_categories SET source = 'manual', status = 'confirmed', decided_by = 'user', confidence = 1, evidence = COALESCE(?, evidence), updated_at = ? WHERE id = ?"
-          )
-          .run(evidence ?? null, now, prev.id)
-        this.insertHistory(articleId, categoryId, null, 'manual_add', 'user', prev, { status: 'confirmed' })
-      } else {
-        this.db
-          .prepare(
-            `INSERT INTO article_categories (id, article_id, category_id, source, confidence, evidence, reasoning,
-             matched_keywords, status, decided_by, model, prompt_version, created_at, updated_at)
-             VALUES (?, ?, ?, 'manual', 1, ?, NULL, '[]', 'confirmed', 'user', NULL, NULL, ?, ?)`
-          )
-          .run(randomUUID(), articleId, categoryId, evidence ?? null, now, now)
-        this.insertHistory(articleId, categoryId, null, 'manual_add', 'user', null, { status: 'confirmed' })
-      }
+      this.manualCategoryRow(articleId, categoryId, evidence)
       this.refreshSearchIndex(articleId)
       this.notify('articles:changed', { id: articleId })
       return this.listArticleCategories(articleId)
     })
+  }
+
+  addManualCategoryMany(ids: string[], categoryId: string): number {
+    const unique = uniqueIds(ids)
+    if (!unique.length) return 0
+    return this.database.transaction(() => {
+      for (const articleId of unique) {
+        this.manualCategoryRow(articleId, categoryId, null)
+        this.refreshSearchIndex(articleId)
+      }
+      this.notifyBulk(unique)
+      return unique.length
+    })
+  }
+
+  private manualCategoryRow(articleId: string, categoryId: string, evidence?: string | null): void {
+    const now = nowIso()
+    const prev = this.db
+      .prepare('SELECT * FROM article_categories WHERE article_id = ? AND category_id = ?')
+      .get(articleId, categoryId) as { id: string; status: string; confidence: number } | undefined
+    if (prev) {
+      this.db
+        .prepare(
+          "UPDATE article_categories SET source = 'manual', status = 'confirmed', decided_by = 'user', confidence = 1, evidence = COALESCE(?, evidence), updated_at = ? WHERE id = ?"
+        )
+        .run(evidence ?? null, now, prev.id)
+      this.insertHistory(articleId, categoryId, null, 'manual_add', 'user', prev, { status: 'confirmed' })
+    } else {
+      this.db
+        .prepare(
+          `INSERT INTO article_categories (id, article_id, category_id, source, confidence, evidence, reasoning,
+           matched_keywords, status, decided_by, model, prompt_version, created_at, updated_at)
+           VALUES (?, ?, ?, 'manual', 1, ?, NULL, '[]', 'confirmed', 'user', NULL, NULL, ?, ?)`
+        )
+        .run(randomUUID(), articleId, categoryId, evidence ?? null, now, now)
+      this.insertHistory(articleId, categoryId, null, 'manual_add', 'user', null, { status: 'confirmed' })
+    }
   }
 
   rejectCategory(articleId: string, categoryId: string): ArticleCategory[] {
@@ -1058,6 +1231,48 @@ export class ArticleRepo {
       )
       .all(limit) as Array<{ id: string }>
     return rows.map((row) => row.id)
+  }
+
+  /** Filters the given ids down to unclassified subscription articles, preserving input order. */
+  listIdsUnclassifiedDiscoverByIds(ids: string[]): string[] {
+    if (!ids.length) return []
+    const found = new Set<string>()
+    for (const chunk of chunkIds(uniqueIds(ids))) {
+      const rows = this.db
+        .prepare(
+          `SELECT a.id FROM articles a
+           WHERE a.id IN (${chunk.map(() => '?').join(',')})
+             AND a.deleted_at IS NULL AND a.subscription_id IS NOT NULL AND a.last_classified_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM article_categories ac
+               WHERE ac.article_id = a.id AND ac.status != 'rejected'
+             )`
+        )
+        .all(...chunk) as Array<{ id: string }>
+      for (const row of rows) found.add(row.id)
+    }
+    return ids.filter((id) => found.has(id))
+  }
+
+  /** Filters the given ids down to unclassified library articles, preserving input order. */
+  listIdsUnclassifiedByIds(ids: string[]): string[] {
+    if (!ids.length) return []
+    const found = new Set<string>()
+    for (const chunk of chunkIds(uniqueIds(ids))) {
+      const rows = this.db
+        .prepare(
+          `SELECT a.id FROM articles a
+           WHERE a.id IN (${chunk.map(() => '?').join(',')})
+             AND a.deleted_at IS NULL AND a.in_library = 1 AND a.last_classified_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM article_categories ac
+               WHERE ac.article_id = a.id AND ac.status != 'rejected'
+             )`
+        )
+        .all(...chunk) as Array<{ id: string }>
+      for (const row of rows) found.add(row.id)
+    }
+    return ids.filter((id) => found.has(id))
   }
 
   listIdsNeedingReview(limit = 100): string[] {
@@ -1328,7 +1543,10 @@ export class ArticleRepo {
     return { ...input, createdAt }
   }
 
-  list(query: ArticleQuery = {}, categoryIds?: string[]): ArticleListResult {
+  private buildFilter(
+    query: ArticleQuery,
+    categoryIds?: string[]
+  ): { where: string[]; params: Array<string | number>; joins: string[] } {
     const scope = query.scope ?? 'library'
     const where: string[] = []
     const params: Array<string | number> = []
@@ -1396,11 +1614,13 @@ export class ArticleRepo {
       }
     }
     if (query.author) {
-      const normalized = normalizeTitle(query.author)
-      where.push(
-        'EXISTS (SELECT 1 FROM article_authors aa JOIN authors au ON au.id = aa.author_id WHERE aa.article_id = a.id AND au.normalized_name LIKE ?)'
-      )
-      params.push(`%${normalized}%`)
+      const condition = authorCondition(query.author)
+      if (condition) {
+        where.push(condition.sql)
+        params.push(...condition.params)
+      } else {
+        where.push('0')
+      }
     }
     if (query.search?.trim()) {
       const term = query.search.trim()
@@ -1426,6 +1646,11 @@ export class ArticleRepo {
       }
     }
 
+    return { where, params, joins }
+  }
+
+  list(query: ArticleQuery = {}, categoryIds?: string[]): ArticleListResult {
+    const { where, params, joins } = this.buildFilter(query, categoryIds)
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
 
     const sort = query.sort ?? 'publication_date'
@@ -1467,6 +1692,16 @@ export class ArticleRepo {
     return { items: this.hydrate(rows), total: countRow.c }
   }
 
+  /** Returns every matching id without hydrating articles; used by bulk actions across a filter. */
+  listAllIds(query: ArticleQuery = {}, categoryIds?: string[]): string[] {
+    const { where, params, joins } = this.buildFilter(query, categoryIds)
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : ''
+    const rows = this.db
+      .prepare(`SELECT a.id FROM articles a ${joins.join(' ')} ${whereSql}`)
+      .all(...params) as Array<{ id: string }>
+    return rows.map((row) => row.id)
+  }
+
   search(query: ArticleQuery & { ftsQuery?: string }, categoryIds?: string[]): { items: SearchResponseItem[]; total: number; tookMs: number } {
     const started = Date.now()
     const term = (query.search ?? '').trim()
@@ -1478,6 +1713,8 @@ export class ArticleRepo {
         tookMs: Date.now() - started
       }
     }
+    const authorMatch = this.searchByAuthor(term, query, started)
+    if (authorMatch) return authorMatch
     const useFts = this.database.fts5 && !isCjk(term)
     if (!useFts) {
       const base = this.list(query)
@@ -1550,10 +1787,13 @@ export class ArticleRepo {
       params.push(`%${query.journalTitle.replace(/[%_]/g, (char) => `\\${char}`)}%`)
     }
     if (query.author) {
-      where.push(
-        'EXISTS (SELECT 1 FROM article_authors aa JOIN authors au ON au.id = aa.author_id WHERE aa.article_id = a.id AND au.normalized_name LIKE ?)'
-      )
-      params.push(`%${normalizeTitle(query.author)}%`)
+      const condition = authorCondition(query.author)
+      if (condition) {
+        where.push(condition.sql)
+        params.push(...condition.params)
+      } else {
+        where.push('0')
+      }
     }
     where.unshift('article_fts MATCH ?')
     const whereSql = `WHERE ${where.join(' AND ')}`
@@ -1581,6 +1821,28 @@ export class ArticleRepo {
       return { article, snippet, score: Math.max(0, -row.rank) }
     })
     return { items, total: totalRow.c, tookMs: Date.now() - started }
+  }
+
+  private searchByAuthor(
+    term: string,
+    query: ArticleQuery & { ftsQuery?: string },
+    started: number
+  ): { items: SearchResponseItem[]; total: number; tookMs: number } | null {
+    if (!looksLikeAuthorQuery(term)) return null
+    const base = this.list({ ...query, search: undefined, author: term })
+    if (!base.total) return null
+    return {
+      items: base.items.map((article) => ({
+        article,
+        snippet: article.authors
+          .slice(0, 8)
+          .map((author) => author.name)
+          .join(', '),
+        score: 1
+      })),
+      total: base.total,
+      tookMs: Date.now() - started
+    }
   }
 
   private fallbackSnippet(article: Article, term: string): string {

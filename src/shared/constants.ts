@@ -31,11 +31,15 @@ export const DEFAULT_SETTINGS: AppSettings = {
   appearance: {
     theme: 'system',
     language: 'zh',
-    articleTextLanguage: 'system'
+    articleTextLanguage: 'original',
+    pdfReaderZoom: 'fit-width'
   },
   assistant: {
     sendFullText: false,
     defaultContextLimit: 8
+  },
+  backup: {
+    autoCount: 1
   }
 }
 

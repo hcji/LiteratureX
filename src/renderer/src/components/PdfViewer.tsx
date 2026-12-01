@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { PDFViewer as EmbedPdfViewer } from '@embedpdf/react-pdf-viewer'
+import { PDFViewer as EmbedPdfViewer, ZoomMode } from '@embedpdf/react-pdf-viewer'
 import wasmAssetUrl from '@embedpdf/pdfium/pdfium.wasm?url'
 import { useT } from '../i18n'
 import { useAppStore } from '../store/appStore'
@@ -53,6 +53,9 @@ export function PdfViewer({
 }) {
   const { t, language } = useT()
   const theme = useAppStore((state) => state.settings?.appearance.theme ?? 'system')
+  const pdfZoom = useAppStore((state) => state.settings?.appearance.pdfReaderZoom ?? 'fit-width')
+  const zoomMode =
+    pdfZoom === 'fit-width' ? ZoomMode.FitWidth : pdfZoom === 'fit-page' ? ZoomMode.FitPage : ZoomMode.Automatic
   const [loaded, setLoaded] = useState<LoadedDocument | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -98,7 +101,7 @@ export function PdfViewer({
   return (
     <div className={cn('flex h-full min-h-0 flex-col overflow-hidden', className)}>
       <EmbedPdfViewer
-        key={`${pdfId}:${theme}:${language}`}
+        key={`${pdfId}:${theme}:${language}:${pdfZoom}`}
         className="h-full w-full"
         style={{ width: '100%', height: '100%' }}
         config={{
@@ -110,6 +113,7 @@ export function PdfViewer({
           tabBar: 'never',
           theme: { preference: theme },
           i18n: { defaultLocale: language === 'zh' ? 'zh-CN' : 'en' },
+          zoom: { defaultZoomLevel: zoomMode },
           disabledCategories: [
             'annotation',
             'redaction',

@@ -16,6 +16,9 @@ import type {
   AssistantThread,
   AutoOrganizeOptions,
   AutoOrganizeResult,
+  BrowserExtensionInstallInfo,
+  BrowserKind,
+  BrowserOpenResult,
   Category,
   CategoryInput,
   CategoryMergeInput,
@@ -114,6 +117,7 @@ export class AppContext {
   private readonly appVersion: string
   private readonly emitEvent: (event: { type: string; payload?: unknown }) => void
   private closed = false
+  private backupTimer: ReturnType<typeof setInterval> | null = null
 
   private emitOperation(operation: OperationProgress): void {
     this.emitEvent({ type: 'operation:progress', payload: operation })
@@ -160,8 +164,7 @@ export class AppContext {
       if (this.activeCategoryCount() > 0) this.queue.enqueue(ids)
     }
     this.rss = new RssSyncService(this.http, this.discovery, this.articles, this.subscriptions, this.settings, {
-      emit: (type, payload) => emit({ type, payload }),
-      onNewArticles: enqueueClassification
+      emit: (type, payload) => emit({ type, payload })
     })
     this.pdf = new PdfService({
       articles: this.articles,
@@ -190,6 +193,12 @@ export class AppContext {
       version: options.appVersion,
       token: this.loadPluginToken(),
       articles: this.articles,
+      metadata: this.metadata,
+      pdf: this.pdf,
+      pdfs: this.pdfs,
+      onArticlesIngested: (ids) => {
+        if (this.settings.get().ai.autoClassify) enqueueClassification(ids)
+      },
       httpPort: envPort('LITERATUREX_PLUGIN_HTTP_PORT'),
       httpsPort: envPort('LITERATUREX_PLUGIN_HTTPS_PORT'),
       analyzeCitationFormat: (example, language) => this.classifier.analyzeCitationFormat(example, language)
@@ -223,7 +232,15 @@ export class AppContext {
     const ftsCount = (this.db.db.prepare('SELECT COUNT(*) AS c FROM article_fts').get() as { c: number }).c
     if (articleCount !== ftsCount) this.articles.rebuildSearchIndex()
     this.cache.purgeOlderThan(90 * 24 * 60 * 60 * 1000)
-    await this.backup.autoSnapshot().catch(() => null)
+    this.db.db
+      .prepare(
+        "UPDATE article_categories SET status = 'auto', updated_at = ? WHERE decided_by = 'ai' AND status IN ('provisional','needs_review')"
+      )
+      .run(new Date().toISOString())
+    await this.backup.autoSnapshot(this.settings.get().backup.autoCount).catch(() => null)
+    this.backupTimer = setInterval(() => {
+      void this.backup.autoSnapshot(this.settings.get().backup.autoCount).catch(() => null)
+    }, 6 * 60 * 60 * 1000)
     if (this.settings.get().rss.autoSync) this.rss.startScheduler()
   }
 
@@ -306,8 +323,35 @@ export class AppContext {
     return this.articles.update(id, patch)
   }
 
+  refreshArticleMetadata(id: string) {
+    return this.pdf.refreshArticleMetadata(id)
+  }
+
   setRead(id: string, status: Article['readStatus']): void {
     this.articles.setRead(id, status)
+  }
+
+  setReadMany(ids: string[], status: Article['readStatus']): number {
+    return this.articles.setReadMany(ids, status)
+  }
+
+  setStarredMany(ids: string[], starred: boolean): number {
+    return this.articles.setStarredMany(ids, starred)
+  }
+
+  setInLibraryMany(ids: string[], inLibrary: boolean): number {
+    const updated = this.articles.setInLibraryMany(ids, inLibrary)
+    if (inLibrary && this.settings.get().ai.autoClassify && this.categories.count() > 0) {
+      const unclassified = this.articles.listIdsUnclassifiedByIds(ids)
+      if (unclassified.length) this.queue.enqueue(unclassified)
+    }
+    return updated
+  }
+
+  markAllRead(query: ArticleQuery): number {
+    const categoryIds = this.categoryFilterIds(query)
+    const ids = this.articles.listAllIds({ ...query, unreadOnly: true }, categoryIds)
+    return this.articles.setReadMany(ids, 'read')
   }
 
   setStarred(id: string, starred: boolean): void {
@@ -326,12 +370,24 @@ export class AppContext {
     this.articles.trash(id)
   }
 
+  trashArticles(ids: string[]): number {
+    return this.articles.trashMany(ids)
+  }
+
   restoreArticle(id: string): void {
     this.articles.restore(id)
   }
 
+  restoreArticles(ids: string[]): number {
+    return this.articles.restoreMany(ids)
+  }
+
   deleteArticle(id: string): void {
     this.articles.deletePermanently(id)
+  }
+
+  deleteArticles(ids: string[]): number {
+    return this.articles.deleteMany(ids)
   }
 
   emptyTrash(): number {
@@ -459,6 +515,10 @@ export class AppContext {
     this.articles.addManualCategory(articleId, categoryId)
   }
 
+  assignCategories(ids: string[], categoryId: string): number {
+    return this.articles.addManualCategoryMany(ids, categoryId)
+  }
+
   removeCategory(articleId: string, categoryId: string): void {
     this.articles.rejectCategory(articleId, categoryId)
   }
@@ -527,6 +587,16 @@ export class AppContext {
     const ids = this.articles.listIdsUnclassifiedDiscover(200)
     const jobId = this.queue.enqueue(ids)
     return { count: jobId ? ids.length : 0, jobId }
+  }
+
+  /** Queues background classification for the subscription articles currently visible in Discover. */
+  classifyDisplayed(ids: string[]): { count: number; jobId: string | null; reason?: 'no-categories' } {
+    if (this.activeCategoryCount() === 0) {
+      return { count: 0, jobId: null, reason: 'no-categories' }
+    }
+    const visibleIds = this.articles.listIdsUnclassifiedDiscoverByIds([...new Set(ids)])
+    const jobId = this.queue.enqueue(visibleIds)
+    return { count: jobId ? visibleIds.length : 0, jobId }
   }
 
   reclassifyAll(): string | null {
@@ -778,10 +848,13 @@ export class AppContext {
     return this.settings.get()
   }
 
-  settingsUpdate(patch: SettingsPatch): AppSettings {
+  async settingsUpdate(patch: SettingsPatch): Promise<AppSettings> {
     const next = this.settings.update(patch)
     if (next.rss.autoSync) this.rss.startScheduler()
     else this.rss.stopScheduler()
+    if (patch.backup?.autoCount !== undefined) {
+      await this.backup.pruneAutoSnapshots(next.backup.autoCount).catch(() => undefined)
+    }
     this.emitEvent({ type: 'settings:changed', payload: next })
     return next
   }
@@ -884,6 +957,10 @@ export class AppContext {
     return this.backup.listAutoBackups()
   }
 
+  async deleteBackup(backupPath: string): Promise<void> {
+    await this.backup.deleteBackup(backupPath)
+  }
+
   async stageRestore(zipPath: string) {
     return this.backup.stageRestore(zipPath)
   }
@@ -908,13 +985,27 @@ export class AppContext {
     return this.plugin.setupWord()
   }
 
-  pluginGuidePath(): string {
-    return this.plugin.guidePath()
+  pluginGuidePath(kind: 'wps' | 'word'): string {
+    return this.plugin.guidePath(kind)
+  }
+
+  browserExtensionGuidePath(): string {
+    return this.plugin.browserExtensionGuidePath()
+  }
+
+  prepareBrowserExtension(): Promise<BrowserExtensionInstallInfo> {
+    return this.plugin.prepareBrowserExtension()
+  }
+
+  openBrowserExtensionPage(kind: BrowserKind): Promise<BrowserOpenResult> {
+    return this.plugin.openBrowserExtensionPage(kind)
   }
 
   close(): void {
     if (this.closed) return
     this.closed = true
+    if (this.backupTimer) clearInterval(this.backupTimer)
+    this.backupTimer = null
     this.rss.stopScheduler()
     void this.plugin.stop().catch(() => undefined)
     this.db.close()

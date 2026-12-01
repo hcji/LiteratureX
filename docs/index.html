@@ -74,17 +74,17 @@
           <article class="feature">
             <span class="feature-icon">02</span>
             <h3>统一文献库</h3>
-            <p>RSS、PDF、DOI 与 BibTeX/RIS 导入统一管理，支持元数据补全、分类、笔记与全文检索。</p>
+            <p>RSS、PDF、DOI 与 BibTeX/RIS 导入统一管理，支持元数据补全与重新抓取、作者姓名精确检索、分类、笔记与全文检索。</p>
           </article>
           <article class="feature">
             <span class="feature-icon">03</span>
             <h3>内置 PDF 阅读器</h3>
-            <p>基于 EmbedPDF / PDFium：连续滚动、缩放、适应页宽、全文搜索与高亮；右侧元数据可一键收起，也可随时改用系统应用打开。</p>
+            <p>基于 EmbedPDF / PDFium：连续滚动、缩放、全文搜索与高亮；默认适应宽度打开，可在设置中改为适应整页或自动。右侧元数据可一键收起，也可随时改用系统应用打开。</p>
           </article>
           <article class="feature">
             <span class="feature-icon">04</span>
             <h3>LLM 自动分类</h3>
-            <p>订阅文章自动打标签，未分类文献批量整理；可设置新增类别上限、抽样条数与思考深度。</p>
+            <p>订阅文章按当前显示范围后台打标签（默认前 50 条，查看更多后继续处理），未分类文献支持批量整理；可设置新增类别上限、抽样条数与思考深度。</p>
           </article>
           <article class="feature">
             <span class="feature-icon">05</span>
@@ -93,8 +93,8 @@
           </article>
           <article class="feature">
             <span class="feature-icon">06</span>
-            <h3>WPS / Word 插件</h3>
-            <p>在 WPS Writer 或 Microsoft Word 中搜索文献、插入引用并生成参考文献表。</p>
+            <h3>WPS / Word / 浏览器插件</h3>
+            <p>在 WPS Writer 或 Microsoft Word 中插入引用；用 Chrome/Edge 或 Firefox 扩展从论文页面一键保存元数据与 PDF。</p>
           </article>
           <article class="feature">
             <span class="feature-icon">07</span>
@@ -104,7 +104,7 @@
           <article class="feature">
             <span class="feature-icon">08</span>
             <h3>文章中英显示</h3>
-            <p>标题与摘要跟随界面语言或指定语言；AI 译文写入本地缓存，详情页可随时切回原文。</p>
+            <p>默认原文且不自动翻译；可切换跟随界面或指定中/英文，AI 译文写入本地缓存，详情页可随时切回原文。</p>
           </article>
         </div>
       </section>
@@ -147,12 +147,12 @@
             <span class="step-no">04</span>
             <div>
               <h3>阅读、检索与写作</h3>
-              <p>双击文献在内置阅读器中连续滚动阅读；用全文搜索或 AI 助手总结、比较与问答；在 WPS/Word 中插入引用并生成参考文献表。</p>
+              <p>双击文献在内置阅读器中连续滚动阅读；用全文搜索或 AI 助手总结、比较与问答；在 WPS/Word 中插入引用并生成参考文献表；浏览器扩展可从论文页面直接保存元数据与 PDF。</p>
             </div>
           </li>
         </ol>
         <p class="section-note">
-          进阶：总览页会自动生成研究兴趣画像（自然语言 + 雷达图）。在发现页可按分类标签多选筛选，选择后自动按兴趣匹配度排序；右键条目可评价其与库内文章的内容匹配度。文章标题与摘要在「设置 → 外观与语言」中跟随界面中英文显示，AI 译文会缓存到本地。
+          进阶：总览页会自动生成研究兴趣画像（自然语言 + 雷达图）。发现页默认显示前 50 条，其余用「查看更多」展开；新显示的文章在后台分类，完成前先按无标签显示，完成后自动刷新。各页面左右分栏可拖动调宽，双击分隔条恢复默认。列表支持复选框、Shift 连选和 Ctrl/Cmd 点选，右键已选条目可批量标已读、星标、加入文库或移入回收站；批量操作单次提交，上千篇也不会卡死。可按分类标签多选筛选，选择后自动按兴趣匹配度排序；右键条目可评价其与库内文章的内容匹配度。文章标题与摘要默认为原文、不自动翻译，可在「设置 → 外观与语言」中切换显示语言，AI 译文会缓存到本地。
         </p>
         <div class="shortcut-row">
           <span>快捷键</span>
@@ -220,7 +220,11 @@
           </article>
           <article>
             <h3>文章中文/英文显示需要 AI 吗？</h3>
-            <p>需要。译文由已配置的 AI 生成并缓存在本地；未配置时显示原文，分类、筛选与匹配排序不受影响。</p>
+            <p>默认显示原文、不翻译，因此不需要 AI。切换到中文或 English 后，译文由已配置的 AI 生成并缓存在本地；分类、筛选与匹配排序不受影响。</p>
+          </article>
+          <article>
+            <h3>浏览器扩展怎么连接？</h3>
+            <p>在「设置 → 文献插件 → 浏览器扩展」点击「安装 / 更新浏览器扩展」，按向导复制路径并打开浏览器扩展页完成加载，再粘贴 Token 测试连接；浏览器不允许应用静默安装扩展。扩展只访问本机 127.0.0.1。</p>
           </article>
         </div>
       </section>
@@ -233,7 +237,7 @@
         </div>
         <div class="download-card">
           <div>
-            <strong>v0.1.0</strong>
+            <strong>v0.1.2</strong>
             <span>Windows · x64</span>
           </div>
           <div class="download-actions">

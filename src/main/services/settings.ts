@@ -114,7 +114,8 @@ export class SettingsService {
       rss: toStore.rss,
       storage: toStore.storage,
       appearance: toStore.appearance,
-      assistant: toStore.assistant
+      assistant: toStore.assistant,
+      backup: toStore.backup
     })
     return this.get()
   }
