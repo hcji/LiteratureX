@@ -5,12 +5,14 @@
   var KEY = 'literaturex.citationIds'
   var CITATION_KEY = 'literaturex.citations'
   var BIBLIOGRAPHY_KEY = 'literaturex.bibliography'
+  var BIBLIOGRAPHY_PLAIN_KEY = 'literaturex.bibliographyPlain'
   var state = {
     items: [],
     selected: {},
     cited: [],
     citations: [],
     bibliographyBookmark: null,
+    bibliographyPlain: false,
     formatId: 'builtin-numeric',
     template: null,
     formats: [],
@@ -405,7 +407,13 @@
       if (!parsed) continue
       var bounds = wpsFieldBounds(field)
       if (!bounds) continue
-      entries.push({ code: code, parsed: parsed, start: bounds.start, end: bounds.end })
+      entries.push({
+        code: code,
+        parsed: parsed,
+        start: bounds.start,
+        end: bounds.end,
+        fieldIndex: i
+      })
     }
     entries.sort(function (a, b) {
       return a.start - b.start
@@ -543,13 +551,11 @@
         return refById[id]
       })
       .filter(Boolean)
-    var bibText =
-      '\r参考文献\r' +
-      bibRefs
-        .map(function (ref, index) {
-          return formatBibliography(ref, index + 1)
-        })
-        .join('\r')
+    var bibText = bibRefs
+      .map(function (ref, index) {
+        return formatBibliography(ref, index + 1)
+      })
+      .join('\r')
     var plans = []
     planData.plans.forEach(function (plan) {
       if (plan.kind === 'citation') {
@@ -598,19 +604,23 @@
         var counters = { citations: 0, bibliographies: 0 }
         descending.forEach(function (plan) {
           try {
-            var range = doc.Range(plan.entry.start, plan.entry.end)
-            range.Text = plan.text
+            var field = doc.Fields.Item(plan.entry.fieldIndex)
+            field.Result.Text = plan.text
+            field.Unlink()
+            var textStart = plan.entry.start > 0 ? plan.entry.start - 1 : 0
             if (plan.kind === 'citation') {
               var name = newBookmarkName('LXCITE_')
-              doc.Bookmarks.Add(name, doc.Range(plan.entry.start, plan.entry.start + plan.text.length))
-              newCitations.push({ bookmark: name, ids: plan.ids.slice(), start: plan.entry.start })
+              doc.Bookmarks.Add(name, doc.Range(textStart, textStart + plan.text.length))
+              newCitations.push({ bookmark: name, ids: plan.ids.slice(), start: textStart })
               counters.citations += 1
             } else {
               var bibName = newBookmarkName('LXBIB_')
-              doc.Bookmarks.Add(bibName, doc.Range(plan.entry.start, plan.entry.start + plan.text.length))
+              doc.Bookmarks.Add(bibName, doc.Range(textStart, textStart + plan.text.length))
               state.bibliographyBookmark = bibName
+              state.bibliographyPlain = true
               try {
                 wpsSaveBibliographyBookmark(bibName)
+                wpsSaveBibliographyPlain(true)
               } catch (error) {
                 /* document variables unavailable */
               }
@@ -672,16 +682,11 @@
               return refById[id]
             })
             .filter(Boolean)
-          var bibText =
-            '参考文献' +
-            (bibRefs.length
-              ? '\n' +
-                bibRefs
-                  .map(function (ref, index) {
-                    return formatBibliography(ref, index + 1)
-                  })
-                  .join('\n')
-              : '')
+          var bibText = bibRefs
+            .map(function (ref, index) {
+              return formatBibliography(ref, index + 1)
+            })
+            .join('\n')
           var lib = foreignLib()
           var replacements = entries.map(function (entry) {
             var parsed = entry && entry.parsed
@@ -876,6 +881,34 @@
         doc.Variables.Item(BIBLIOGRAPHY_KEY).Value = name || ''
       } catch (error) {
         doc.Variables.Add(BIBLIOGRAPHY_KEY, name || '')
+      }
+    } catch (error) {
+      /* document variables unavailable */
+    }
+  }
+
+  function wpsGetBibliographyPlain() {
+    var app = getWpsApp()
+    var doc = app && app.ActiveDocument
+    if (!doc) return false
+    try {
+      var variable = doc.Variables.Item(BIBLIOGRAPHY_PLAIN_KEY)
+      return Boolean(variable && variable.Value === '1')
+    } catch (error) {
+      return false
+    }
+  }
+
+  function wpsSaveBibliographyPlain(plain) {
+    var app = getWpsApp()
+    var doc = app && app.ActiveDocument
+    if (!doc) return
+    try {
+      var value = plain ? '1' : '0'
+      try {
+        doc.Variables.Item(BIBLIOGRAPHY_PLAIN_KEY).Value = value
+      } catch (error) {
+        doc.Variables.Add(BIBLIOGRAPHY_PLAIN_KEY, value)
       }
     } catch (error) {
       /* document variables unavailable */
@@ -1101,7 +1134,9 @@
         var name = 'LXBIB_' + Date.now() + '_' + Math.floor(Math.random() * 1000)
         doc.Bookmarks.Add(name, doc.Range(before, after))
         state.bibliographyBookmark = name
+        state.bibliographyPlain = false
         wpsSaveBibliographyBookmark(name)
+        wpsSaveBibliographyPlain(false)
         return true
       } catch (error) {
         return false
@@ -1130,7 +1165,9 @@
         var entries = refs.map(function (ref, index) {
           return formatBibliography(ref, index + 1)
         })
-        var text = '\r参考文献\r' + entries.join('\r')
+        var text = state.bibliographyPlain
+          ? entries.join('\r')
+          : '\r参考文献\r' + entries.join('\r')
         var start = bookmark.Range.Start
         bookmark.Range.Text = text
         try {
@@ -1679,6 +1716,7 @@
       Promise.all([doSearch(''), loadCited(), loadFormats()]).then(function () {
         state.citations = wpsGetCitations()
         state.bibliographyBookmark = wpsGetBibliographyBookmark()
+        state.bibliographyPlain = wpsGetBibliographyPlain()
         updateFooter()
         var mode = currentMode()
         applyMode()
