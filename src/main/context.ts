@@ -38,6 +38,7 @@ import type {
   Language,
   OperationProgress,
   PdfImportResult,
+  PluginStatus,
   SearchResponse,
   SettingsPatch,
   Subscription,
@@ -201,6 +202,7 @@ export class AppContext {
       },
       httpPort: envPort('LITERATUREX_PLUGIN_HTTP_PORT'),
       httpsPort: envPort('LITERATUREX_PLUGIN_HTTPS_PORT'),
+      resident: this.settingsRepo.getRaw<boolean>('plugin_resident') === true,
       analyzeCitationFormat: (example, language) => this.classifier.analyzeCitationFormat(example, language)
     })
   }
@@ -985,6 +987,11 @@ export class AppContext {
     return this.plugin.setupWord()
   }
 
+  async setPluginResident(enabled: boolean): Promise<PluginStatus> {
+    this.settingsRepo.setRaw('plugin_resident', enabled === true)
+    return this.plugin.setResident(enabled === true)
+  }
+
   pluginGuidePath(kind: 'wps' | 'word'): string {
     return this.plugin.guidePath(kind)
   }
@@ -999,6 +1006,10 @@ export class AppContext {
 
   openBrowserExtensionPage(kind: BrowserKind): Promise<BrowserOpenResult> {
     return this.plugin.openBrowserExtensionPage(kind)
+  }
+
+  installFirefoxExtension(): Promise<BrowserOpenResult> {
+    return this.plugin.installFirefoxExtension()
   }
 
   close(): void {

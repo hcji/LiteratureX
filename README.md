@@ -83,6 +83,8 @@ Windows 10/11 x64 安装包与便携版：[最新 Release](https://github.com/hc
 ### WPS / Microsoft Word 文献插件
 - 在 **设置 → 文献插件** 一键安装/更新 WPS Writer 加载项，并生成 Microsoft Word 的 Office.js 加载项。
 - 任务窗格直接搜索本地 LiteratureX 文库，插入数字引用 `[1]` 或作者-年份引用，并在文末生成参考文献表。
+- **接管已有引用**：自动识别文档中由 Zotero / EndNote / Mendeley 插入的引用字段，点击“接管引用”即可导入文献并转换为 LiteratureX 引用与参考文献表。
+- **常驻任务窗格**：在设置中开启后，WPS / Word 打开文档时自动显示 LiteratureX 任务窗格；Word 开始选项卡提供“LiteratureX 参考文献”按钮。
 - WPS 使用本地 `127.0.0.1:47831` HTTP 服务；Word 使用本机 HTTPS `127.0.0.1:47832` 和一次性信任的本地证书。
 - 引用编号/已引用文献保存在文档设置或文档变量中，关闭再打开仍可继续更新。
 - 插件服务使用随机令牌、仅监听回环地址，文献数据不离开本机。
@@ -100,7 +102,9 @@ WPS、Word、浏览器扩展各自卡片内有对应的安装说明；架构与�
 **四步安装（设置页协助）**
 
 1. **设置 → 文献插件 → 浏览器扩展**，点击 **安装 / 更新浏览器扩展**。LiteratureX 会把扩展复制到应用数据目录，并弹出安装向导。
-2. 在向导中点击 **打开 Chrome / Edge 扩展页** 或 **打开 Firefox 调试页**；按提示加载向导里显示的 `chrome` 文件夹或 `firefox/manifest.json`。浏览器不允许应用静默安装扩展，最后一步需要在浏览器里确认。
+2. 按向导安装：
+   - **Firefox**：点击 **一键安装到 Firefox** 并在弹窗中确认；也可把向导中显示的 `LiteratureX-firefox.xpi` 拖入 Firefox 窗口或双击安装。
+   - **Chrome / Edge**：点击 **打开 Chrome / Edge 扩展页**，按提示加载 `chrome` 文件夹；浏览器不允许应用静默安装扩展。
 3. 回到向导复制 Token，在扩展选项页粘贴并点击 **测试连接**；设置页会显示“已连接”。
 4. 打开论文页面，点击扩展图标 → **保存到 LiteratureX**；或在 PDF 链接上右键保存。
 
@@ -109,8 +113,9 @@ WPS、Word、浏览器扩展各自卡片内有对应的安装说明；架构与�
 ## 下载与安装
 
 - [最新 Release](https://github.com/hcji/LiteratureX/releases/latest)
-  - `LiteratureX.Setup.0.1.2.exe`：Windows 安装包
-  - `LiteratureX.0.1.2.exe`：免安装便携版
+  - `LiteratureX.Setup.0.1.3.exe`：Windows 安装包
+  - `LiteratureX.0.1.3.exe`：免安装便携版
+  - `LiteratureX-extension-chrome-0.1.3.zip` / `LiteratureX-extension-firefox-0.1.3.zip`：浏览器扩展
 - 系统要求：Windows 10/11 x64
 - 安装包未签名，首次运行可能被 Windows SmartScreen 提示
 - 首次启动为空库，可直接导入 PDF 或添加期刊
@@ -172,6 +177,7 @@ WPS、Word、浏览器扩展各自卡片内有对应的安装说明；架构与�
 2. 安装/更新 WPS 加载项，或生成 Word manifest 并按提示信任本地证书。
 3. 在 WPS Writer / Word 中打开 LiteratureX 任务窗格，搜索文献并插入引用或参考文献表。
 4. 引用通过书签跟踪，更换引用格式后可 **Refresh** 重新编号与重排。
+5. 若文档中已有 Zotero / EndNote / Mendeley 插入的引用，任务窗格会提示“检测到 … 处引用”，点击 **接管引用** 即可导入文献并转换格式；可在设置中开启 **常驻任务窗格**，让任务窗格随文档自动显示。
 
 ### 8. 从网页保存论文
 
@@ -275,7 +281,7 @@ npm test
 npm run test:e2e
 ```
 
-- 68 个 Vitest 用例：迁移/CRUD、去重、FTS、人工覆盖、PDF 提取、RSS 同步、Crossref 期刊回退源、期刊发现、导入导出、备份恢复、助手兜底、OpenAI 模拟响应、分类合并、智能排序、1 万条性能、1000 篇批量事务、Office/WPS 插件服务。
+- 91 个 Vitest 用例：迁移/CRUD、去重、FTS、人工覆盖、PDF 提取、RSS 同步、Crossref 期刊回退源、期刊发现、导入导出、备份恢复、助手兜底、OpenAI 模拟响应、分类合并、智能排序、1 万条性能、1000 篇批量事务、Office/WPS 插件服务、外部引用字段解析与接管、CSL 导入、常驻配置。
 - Playwright E2E：分类创建 → PDF 导入 → AI 分类 → 人工纠错 → 全文搜索 → 高级筛选 → RSS 手动订阅同步 → 发现页 50 条分页与按显示范围分类 → 1000 篇批量标已读 / Shift 连选与右键批量 → 重启持久化 → PDF 预览 → 表头排序/内置阅读器 → 助手引用 → 设置/主题/语言 → 插件服务/WPS 安装。
 - 1 万条文献性能：FTS 搜索约 5–9ms、分页查询约 2ms（开发机）。
 
@@ -285,10 +291,10 @@ npm run test:e2e
 - macOS/Linux 代码路径已保持跨平台，但当前只构建/验证 Windows。
 - Word 加载项使用本地 HTTPS 自签名证书与 Office.js CDN；需要用户显式信任证书并在 Word 中 sideload manifest。当前环境未安装 Word，未做 Word 内最终交互验证。
 - WPS 加载项安装后需要完全重启 WPS；WPS 的企业策略或 `oem.ini` 可能禁用第三方 JS 加载项。
-- 浏览器扩展优先使用页面同源请求抓取 PDF；订阅墙、Cloudflare/验证码、跨域 CDN 或浏览器 Cookie 策略都可能导致 PDF 抓取失败，此时保留元数据。Firefox 临时载入的扩展在重启后失效，正式安装需要 AMO 签名；本次未提交商店审核。
+- 浏览器扩展优先使用页面同源请求抓取 PDF；订阅墙、Cloudflare/验证码、跨域 CDN 或浏览器 Cookie 策略都可能导致 PDF 抓取失败，此时保留元数据。Firefox 临时载入的扩展在重启后失效；可通过设置向导安装 AMO 签名的 XPI（未上架商店）以长期使用。
 - 扫描版 PDF 不做 OCR；无文本时会标记 `unavailable`。
 - 出版社 RSS 形态差异很大，自动发现失败时使用手动 RSS 地址。
-- Zotero 导入、语义/向量检索为设计好的扩展点，尚未实现。
+- Zotero 客户端文献库整体导入、语义/向量检索为设计好的扩展点，尚未实现；文档内由 Zotero / EndNote / Mendeley 插入的引用可通过 Office / WPS 插件“接管引用”。
 - 外部元数据 API 的可用性、限流与返回质量由服务方决定；失败时保留本地提取结果并提示复核。
 - 文章翻译依赖已配置的 AI，属于机器翻译，专业术语可能有偏差；译文缓存在本地，首次翻译需要联网并消耗模型额度。未配置 AI 时只显示原文。
 - 研究兴趣画像的本地版本基于分类、关键词与摘要的词频统计，不等同于语义向量；AI 优化版本仍受输入统计与模型质量限制。

@@ -133,13 +133,13 @@ export async function detectBrowsers(): Promise<Record<BrowserKind, boolean>> {
   return { chrome: Boolean(chrome), edge: Boolean(edge), firefox: Boolean(firefox) }
 }
 
-export async function openBrowserPage(kind: BrowserKind): Promise<BrowserOpenResult> {
+export async function openBrowserPage(kind: BrowserKind, url?: string): Promise<BrowserOpenResult> {
   const executable = await detectBrowser(kind)
   if (!executable) {
     return { opened: false, browser: kind, error: `${kind} was not found on this machine` }
   }
-  const url = kind === 'firefox' ? 'about:debugging#/runtime/this-firefox' : `${kind}://extensions`
-  const args = kind === 'firefox' ? ['-new-tab', url] : [url]
+  const target = url ?? (kind === 'firefox' ? 'about:debugging#/runtime/this-firefox' : `${kind}://extensions`)
+  const args = kind === 'firefox' ? ['-new-tab', target] : [target]
   try {
     await new Promise<void>((resolve, reject) => {
       const child = spawn(executable, args, {

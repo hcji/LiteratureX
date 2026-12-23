@@ -1,6 +1,6 @@
 {
   "name": "literaturex",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "LiteratureX — local-first AI literature intelligence desktop app",
   "main": "out/main/index.js",
   "author": "LiteratureX",
@@ -10,6 +10,7 @@
     "build:extension": "node extensions/build.mjs",
     "prepackage:extension": "npm run build:extension",
     "package:extension": "node extensions/package.mjs",
+    "sign:extension:firefox": "npm run build:extension && node extensions/sign-firefox.mjs",
     "predev": "npm run build:extension",
     "dev": "electron-vite dev",
     "prebuild": "npm run build:extension",
@@ -75,6 +76,7 @@
     "typescript": "^7.0.2",
     "vite": "^8.3.6",
     "vitest": "^5.1.0",
+    "web-ext": "^10.9.0",
     "zustand": "^5.1.0"
   }
 }

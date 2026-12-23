@@ -81,11 +81,14 @@ const api = {
     installWps: (): Promise<WpsInstallResult> => invoke('plugins:installWps'),
     uninstallWps: (): Promise<void> => invoke('plugins:uninstallWps'),
     setupWord: (): Promise<WordSetupResult> => invoke('plugins:setupWord'),
+    setResident: (enabled: boolean): Promise<PluginStatus> => invoke('plugins:setResident', enabled),
     openFolder: (kind: 'wps' | 'word' | 'browser'): Promise<void> => invoke('plugins:openFolder', kind),
     openGuide: (kind: 'wps' | 'word' | 'browser'): Promise<void> => invoke('plugins:openGuide', kind),
     prepareBrowserExtension: (): Promise<BrowserExtensionInstallInfo> =>
       invoke('plugins:prepareBrowserExtension'),
-    openBrowser: (kind: BrowserKind): Promise<BrowserOpenResult> => invoke('plugins:openBrowser', kind)
+    openBrowser: (kind: BrowserKind): Promise<BrowserOpenResult> => invoke('plugins:openBrowser', kind),
+    installFirefoxExtension: (): Promise<BrowserOpenResult> =>
+      invoke('plugins:installFirefoxExtension')
   },
   dashboard: {
     get: (): Promise<DashboardStats> => invoke('dashboard:get')

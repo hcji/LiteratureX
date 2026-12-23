@@ -8,7 +8,8 @@ Chrome / Edge 与 Firefox 扩展：在论文页面保存元数据，并尝试用
 1. **复制 Token**：在同一个设置卡片或安装向导中点击「复制 Token」。
 2. **加载扩展**：
    - Chrome / Edge：打开 `chrome://extensions`（Edge 为 `edge://extensions`），开启「开发者模式」，点击「加载已解压的扩展程序」，选择 `chrome` 文件夹。
-   - Firefox 140+：打开 `about:debugging#/runtime/this-firefox`，点击「临时载入附加组件」，选择 `firefox/manifest.json`。临时载入在重启后失效；正式安装需要签名版本。
+   - Firefox 140+（推荐）：在设置页点击 **一键安装到 Firefox** 并在弹窗中确认；也可以把向导中显示的 `LiteratureX-firefox.xpi` 拖入 Firefox 窗口或双击安装。签名版本重启后仍然有效。
+   - Firefox 临时调试：打开 `about:debugging#/runtime/this-firefox`，点击「临时载入附加组件」，选择 `firefox/manifest.json`。临时载入在重启后失效；开发构建没有签名包时使用这种方式。
 3. **填写 Token**：在扩展选项页粘贴 Token，确认地址为 `http://127.0.0.1:47831`（以设置页显示的实际端口为准），点击「测试连接」。
 4. **保存论文**：打开论文页面，点击扩展图标 →「保存到 LiteratureX」；或在 PDF 链接上右键 →「保存到 LiteratureX」。
 
@@ -32,7 +33,8 @@ Chrome / Edge 与 Firefox 扩展：在论文页面保存元数据，并尝试用
 - 可在 LiteratureX 内用「下载开放获取 PDF」或手动导入。
 
 **Firefox 重启后扩展消失**
-- `about:debugging` 的临时载入只对当前会话有效。需要长期使用请通过 Firefox AMO 签名安装。
+- `about:debugging` 的临时载入只对当前会话有效。
+- 长期使用请安装签名包：设置页 **一键安装到 Firefox**，或拖入/双击 `LiteratureX-firefox.xpi`。
 
 ## 隐私
 

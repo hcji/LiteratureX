@@ -142,6 +142,54 @@ body {
   white-space: nowrap;
 }
 
+.lx-takeover {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 10px 8px;
+  padding: 7px 8px;
+  border: 1px solid rgba(15, 118, 110, 0.32);
+  border-radius: 8px;
+  background: var(--accent);
+}
+
+.lx-takeover[hidden] {
+  display: none;
+}
+
+.lx-takeover-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.lx-takeover-title {
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.lx-takeover-desc {
+  margin-top: 1px;
+  font-size: 9.5px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.lx-takeover-btn {
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 9px;
+  font-size: 10.5px;
+}
+
+.lx-takeover-close {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  font-size: 13px;
+}
+
 .lx-toolbar {
   display: flex;
   gap: 6px;

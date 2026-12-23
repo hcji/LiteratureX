@@ -45,12 +45,13 @@
         <li>打开右上角 <strong>开发者模式</strong>。</li>
         <li>点击 <strong>加载已解压的扩展程序</strong>，选择本文件旁的 <code>chrome</code> 文件夹。</li>
       </ol>
-      <p><strong>Firefox 140+</strong></p>
+      <p><strong>Firefox 140+（推荐）</strong></p>
       <ol>
-        <li>打开 <code>about:debugging#/runtime/this-firefox</code>。</li>
-        <li>点击 <strong>临时载入附加组件</strong>，选择 <code>firefox/manifest.json</code>。</li>
-        <li>临时载入在重启 Firefox 后失效；正式安装需要签名版本。</li>
+        <li>在 LiteratureX 设置页点击 <strong>一键安装到 Firefox</strong>，在 Firefox 弹窗中点击「添加」。</li>
+        <li>也可以把向导中显示的 <code>LiteratureX-firefox.xpi</code> 拖入 Firefox 窗口，或双击该文件安装。签名版本重启后仍然有效。</li>
+        <li>仅调试时使用 <code>about:debugging#/runtime/this-firefox</code> 临时载入 <code>firefox/manifest.json</code>；临时载入在重启 Firefox 后失效。</li>
       </ol>
+      <p class="muted">如果向导没有显示「一键安装到 Firefox」，说明当前构建没有签名包，只能临时载入。签名包默认保存在用户数据目录的 <code>signed-extensions</code> 下。</p>
 
       <h2>第 3 步：填写 Token</h2>
       <ol>

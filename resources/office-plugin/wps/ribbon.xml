@@ -30,6 +30,19 @@
             </supertip>
           </button>
           <button
+            id="btnTakeover"
+            label="接管引用"
+            keytip="T"
+            size="default"
+            onAction="OnAction"
+            getImage="GetImage"
+          >
+            <supertip>
+              <title>接管引用</title>
+              <text>接管文档中 Zotero / EndNote / Mendeley 插入的引用</text>
+            </supertip>
+          </button>
+          <button
             id="btnRefresh"
             label="刷新"
             keytip="R"

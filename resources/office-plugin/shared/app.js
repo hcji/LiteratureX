@@ -19,8 +19,12 @@
     canInsert: false,
     loading: false,
     connected: false,
-    started: false
+    started: false,
+    foreignDetection: null,
+    takeoverBusy: false,
+    takeoverDismissed: false
   }
+  var bookmarkSeq = 0
 
   var root = document.getElementById('app')
   var toastTimer = null
@@ -49,6 +53,14 @@
       '  <span class="lx-dot" id="lx-dot"></span>' +
       '  <span id="lx-status-text">正在连接 LiteratureX…</span>' +
       '  <span class="lx-cited" id="lx-cited">已引用 0</span>' +
+      '</div>' +
+      '<div class="lx-takeover" id="lx-takeover" hidden>' +
+      '  <div class="lx-takeover-body">' +
+      '    <div class="lx-takeover-title" id="lx-takeover-title"></div>' +
+      '    <div class="lx-takeover-desc" id="lx-takeover-desc"></div>' +
+      '  </div>' +
+      '  <button type="button" class="lx-btn primary lx-takeover-btn" id="lx-takeover-btn">接管引用</button>' +
+      '  <button type="button" class="lx-icon-btn lx-takeover-close" id="lx-takeover-dismiss" title="忽略">×</button>' +
       '</div>' +
       '<div class="lx-toolbar">' +
       '  <input type="search" class="lx-search" id="lx-search" placeholder="搜索标题、作者、DOI…" autocomplete="off">' +
@@ -80,11 +92,20 @@
       '</div>'
 
     document.getElementById('lx-refresh').addEventListener('click', function () {
+      state.takeoverDismissed = false
       refreshStatus()
       doSearch(document.getElementById('lx-search').value)
       refreshCitations().then(function (refreshed) {
         if (refreshed) toast('引用与参考文献已刷新')
       })
+      refreshForeignDetection()
+    })
+    document.getElementById('lx-takeover-btn').addEventListener('click', function () {
+      runTakeover(false)
+    })
+    document.getElementById('lx-takeover-dismiss').addEventListener('click', function () {
+      state.takeoverDismissed = true
+      renderTakeoverBanner(null)
     })
     document.getElementById('lx-search').addEventListener('keydown', function (event) {
       if (event.key === 'Enter') doSearch(event.target.value)
@@ -196,10 +217,21 @@
     })
   }
 
+  function applyWordResident(enabled) {
+    if (!isWordRuntime()) return
+    try {
+      Office.context.document.settings.set('Office.AutoShowTaskpaneWithDocument', !!enabled)
+      Office.context.document.settings.saveAsync(function () {})
+    } catch (error) {
+      /* document settings unavailable */
+    }
+  }
+
   function refreshStatus() {
     return apiGet('/api/plugin/status')
       .then(function (data) {
         state.connected = true
+        applyWordResident(data && data.resident === true)
         setStatus(true, state.host + ' · 已连接 · ' + data.count + ' 篇文献')
         return data
       })
@@ -297,6 +329,444 @@
     if (citedLabel) citedLabel.textContent = '已引用 ' + state.cited.length
     if (insertButton) insertButton.disabled = !state.canInsert || count === 0
     if (bibButton) bibButton.disabled = !state.canInsert || (count === 0 && state.cited.length === 0)
+  }
+
+  function foreignLib() {
+    return window.LXForeignCitations || null
+  }
+
+  function parseForeignFieldCode(code) {
+    var lib = foreignLib()
+    if (!lib || typeof lib.parseFieldCode !== 'function') return null
+    try {
+      return lib.parseFieldCode(code)
+    } catch (error) {
+      return null
+    }
+  }
+
+  function summarizeForeignEntries(entries) {
+    var lib = foreignLib()
+    if (!lib || typeof lib.summarizeFields !== 'function') return null
+    try {
+      return lib.summarizeFields(entries)
+    } catch (error) {
+      return null
+    }
+  }
+
+  function newBookmarkName(prefix) {
+    bookmarkSeq += 1
+    return prefix + Date.now() + '_' + bookmarkSeq
+  }
+
+  function wpsFieldBounds(field) {
+    try {
+      var code = field.Code
+      var result = field.Result
+      var start = code ? Number(code.Start) : NaN
+      var end = result ? Number(result.End) : NaN
+      if (!isFinite(start)) return null
+      if (!isFinite(end) || end < start) end = code ? Number(code.End) : NaN
+      if (!isFinite(end) || end < start) return null
+      return { start: start, end: end }
+    } catch (error) {
+      return null
+    }
+  }
+
+  function wpsReadForeignFields() {
+    var app = getWpsApp()
+    var doc = app && app.ActiveDocument
+    if (!doc) return []
+    var count = 0
+    try {
+      count = Number(doc.Fields.Count) || 0
+    } catch (error) {
+      return []
+    }
+    var entries = []
+    for (var i = 1; i <= count; i += 1) {
+      var field = null
+      try {
+        field = doc.Fields.Item(i)
+      } catch (error) {
+        continue
+      }
+      if (!field) continue
+      var code = ''
+      try {
+        if (field.Code && field.Code.Text != null) code = String(field.Code.Text)
+        else if (field.Code != null) code = String(field.Code)
+      } catch (error) {
+        continue
+      }
+      var parsed = parseForeignFieldCode(code)
+      if (!parsed) continue
+      var bounds = wpsFieldBounds(field)
+      if (!bounds) continue
+      entries.push({ code: code, parsed: parsed, start: bounds.start, end: bounds.end })
+    }
+    entries.sort(function (a, b) {
+      return a.start - b.start
+    })
+    return entries
+  }
+
+  function wordReadForeignDocument() {
+    if (!isWordRuntime()) return Promise.resolve(null)
+    return Word.run(function (context) {
+      var ooxml = context.document.body.getOoxml()
+      return context.sync().then(function () {
+        var lib = foreignLib()
+        if (!lib || typeof lib.scanWordOoxml !== 'function') return null
+        var xml = ooxml && typeof ooxml.value === 'string' ? ooxml.value : ''
+        return { ooxml: xml, entries: lib.scanWordOoxml(xml) }
+      })
+    }).catch(function () {
+      return null
+    })
+  }
+
+  function wordReadForeignFields() {
+    return wordReadForeignDocument().then(function (document) {
+      return document ? document.entries : null
+    })
+  }
+
+  function detectForeignCitations() {
+    if (isWordRuntime()) {
+      return wordReadForeignFields().then(function (entries) {
+        return entries ? summarizeForeignEntries(entries) : null
+      })
+    }
+    var app = getWpsApp()
+    if (app && app.ActiveDocument) {
+      return Promise.resolve(summarizeForeignEntries(wpsReadForeignFields()))
+    }
+    return Promise.resolve(null)
+  }
+
+  function renderTakeoverBanner(detection) {
+    var banner = document.getElementById('lx-takeover')
+    if (!banner) return
+    var actionable = detection && detection.citationCount > 0 && !state.takeoverDismissed
+    if (!actionable) {
+      banner.hidden = true
+      return
+    }
+    var title = document.getElementById('lx-takeover-title')
+    var desc = document.getElementById('lx-takeover-desc')
+    var button = document.getElementById('lx-takeover-btn')
+    var sources =
+      detection.sources && detection.sources.length ? detection.sources.join(' / ') : '其他软件'
+    var parts = []
+    if (detection.citationCount) parts.push(detection.citationCount + ' 处引用')
+    if (detection.bibliographyCount) parts.push(detection.bibliographyCount + ' 个参考文献表')
+    if (title) title.textContent = '检测到 ' + sources + ' 的 ' + parts.join('、')
+    if (desc) {
+      desc.textContent =
+        '涉及 ' + detection.itemCount + ' 篇文献，可导入文库并转换为 LiteratureX 引用'
+    }
+    if (button) {
+      button.disabled = !!state.takeoverBusy
+      button.textContent = state.takeoverBusy ? '接管中…' : '接管引用'
+    }
+    banner.hidden = false
+  }
+
+  function refreshForeignDetection() {
+    return detectForeignCitations()
+      .then(function (detection) {
+        state.foreignDetection = detection
+        renderTakeoverBanner(detection)
+        return detection
+      })
+      .catch(function () {
+        state.foreignDetection = null
+        renderTakeoverBanner(null)
+        return null
+      })
+  }
+
+  function importForeignEntries(entries) {
+    var lib = foreignLib()
+    if (!lib || typeof lib.collectImportItems !== 'function') {
+      return Promise.reject(new Error('引用解析组件未加载'))
+    }
+    var items = lib.collectImportItems(entries)
+    if (!items.length) return Promise.reject(new Error('未找到可导入的文献信息'))
+    return apiSend('POST', '/api/plugin/references/import', { items: items }).then(function (response) {
+      var refToId = {}
+      var results = response && Array.isArray(response.items) ? response.items : []
+      results.forEach(function (item) {
+        if (item && item.ref && item.articleId) refToId[item.ref] = item.articleId
+      })
+      if (!Object.keys(refToId).length) throw new Error('未能导入引用对应的文献')
+      return { response: response, refToId: refToId }
+    })
+  }
+
+  function buildCitationPlan(entries, refToId, existingCited) {
+    var lib = foreignLib()
+    var ordered = (existingCited || []).slice()
+    var plans = []
+    entries.forEach(function (entry) {
+      var parsed = entry && entry.parsed
+      if (!parsed) return
+      if (parsed.kind === 'bibliography') {
+        plans.push({ entry: entry, kind: 'bibliography' })
+        return
+      }
+      if (parsed.kind !== 'citation') return
+      var ids = lib ? lib.resolveFieldItemIds(parsed, refToId) : []
+      if (!ids.length) return
+      ids.forEach(function (id) {
+        if (ordered.indexOf(id) < 0) ordered.push(id)
+      })
+      plans.push({ entry: entry, kind: 'citation', ids: ids })
+    })
+    return { ordered: ordered, plans: plans }
+  }
+
+  function formatTakeoverPlans(planData) {
+    var refById = {}
+    planData.refs.forEach(function (ref) {
+      refById[ref.id] = ref
+    })
+    var numbers = {}
+    planData.ordered.forEach(function (id, index) {
+      numbers[id] = index + 1
+    })
+    var bibRefs = planData.ordered
+      .map(function (id) {
+        return refById[id]
+      })
+      .filter(Boolean)
+    var bibText =
+      '\r参考文献\r' +
+      bibRefs
+        .map(function (ref, index) {
+          return formatBibliography(ref, index + 1)
+        })
+        .join('\r')
+    var plans = []
+    planData.plans.forEach(function (plan) {
+      if (plan.kind === 'citation') {
+        var groupRefs = plan.ids
+          .map(function (id) {
+            return refById[id]
+          })
+          .filter(Boolean)
+        if (!groupRefs.length) return
+        plans.push({
+          entry: plan.entry,
+          kind: 'citation',
+          ids: plan.ids,
+          text: formatCitationGroupWithNumbers(groupRefs, numbers)
+        })
+      } else {
+        plans.push({ entry: plan.entry, kind: 'bibliography', text: bibText })
+      }
+    })
+    return plans
+  }
+
+  function wpsTakeover() {
+    var app = getWpsApp()
+    var doc = app && app.ActiveDocument
+    if (!doc) return Promise.reject(new Error('没有打开的文档'))
+    var entries = wpsReadForeignFields()
+    if (!entries.length) return Promise.reject(new Error('未在文档中找到可接管的外部引用'))
+    return importForeignEntries(entries).then(function (imported) {
+      var planData = buildCitationPlan(entries, imported.refToId, state.cited)
+      var hasCitation = planData.plans.some(function (plan) {
+        return plan.kind === 'citation'
+      })
+      if (!hasCitation) throw new Error('未能将外部引用匹配到文献库')
+      return fetchReferences(planData.ordered).then(function (refs) {
+        planData.refs = refs
+        var plans = formatTakeoverPlans(planData)
+        var hasText = plans.some(function (plan) {
+          return plan.kind === 'citation'
+        })
+        if (!hasText) throw new Error('未能生成接管后的引用文本')
+        var descending = plans.slice().sort(function (a, b) {
+          return b.entry.start - a.entry.start
+        })
+        var newCitations = []
+        var counters = { citations: 0, bibliographies: 0 }
+        descending.forEach(function (plan) {
+          try {
+            var range = doc.Range(plan.entry.start, plan.entry.end)
+            range.Text = plan.text
+            if (plan.kind === 'citation') {
+              var name = newBookmarkName('LXCITE_')
+              doc.Bookmarks.Add(name, doc.Range(plan.entry.start, plan.entry.start + plan.text.length))
+              newCitations.push({ bookmark: name, ids: plan.ids.slice(), start: plan.entry.start })
+              counters.citations += 1
+            } else {
+              var bibName = newBookmarkName('LXBIB_')
+              doc.Bookmarks.Add(bibName, doc.Range(plan.entry.start, plan.entry.start + plan.text.length))
+              state.bibliographyBookmark = bibName
+              try {
+                wpsSaveBibliographyBookmark(bibName)
+              } catch (error) {
+                /* document variables unavailable */
+              }
+              counters.bibliographies += 1
+            }
+          } catch (error) {
+            /* skip a field that the host cannot rewrite */
+          }
+        })
+        if (!counters.citations) {
+          throw new Error('未能在文档中接管引用（文档可能已保护或引用被锁定）')
+        }
+        newCitations.sort(function (a, b) {
+          return a.start - b.start
+        })
+        newCitations.forEach(function (entry) {
+          state.citations.push({ bookmark: entry.bookmark, ids: entry.ids })
+        })
+        wpsSaveCitations(state.citations)
+        state.cited = planData.ordered.slice()
+        saveCited()
+        updateFooter()
+        return refreshCitations().then(function () {
+          updateFooter()
+          return {
+            citations: counters.citations,
+            bibliographies: counters.bibliographies,
+            created: (imported.response && imported.response.created) || 0,
+            matched: (imported.response && imported.response.matched) || 0
+          }
+        })
+      })
+    })
+  }
+
+  function wordTakeover() {
+    if (!isWordRuntime()) return Promise.reject(new Error('当前宿主不支持接管引用'))
+    return wordReadForeignDocument().then(function (document) {
+      if (!document) return Promise.reject(new Error('无法读取 Word 文档内容'))
+      var entries = document.entries
+      if (!entries.length) return Promise.reject(new Error('未在文档中找到可接管的外部引用'))
+      return importForeignEntries(entries).then(function (imported) {
+        var planData = buildCitationPlan(entries, imported.refToId, state.cited)
+        var hasCitation = planData.plans.some(function (plan) {
+          return plan.kind === 'citation'
+        })
+        if (!hasCitation) throw new Error('未能将外部引用匹配到文献库')
+        return fetchReferences(planData.ordered).then(function (refs) {
+          var refById = {}
+          refs.forEach(function (ref) {
+            refById[ref.id] = ref
+          })
+          var numbers = {}
+          planData.ordered.forEach(function (id, index) {
+            numbers[id] = index + 1
+          })
+          var bibRefs = planData.ordered
+            .map(function (id) {
+              return refById[id]
+            })
+            .filter(Boolean)
+          var bibText =
+            '参考文献' +
+            (bibRefs.length
+              ? '\n' +
+                bibRefs
+                  .map(function (ref, index) {
+                    return formatBibliography(ref, index + 1)
+                  })
+                  .join('\n')
+              : '')
+          var lib = foreignLib()
+          var replacements = entries.map(function (entry) {
+            var parsed = entry && entry.parsed
+            if (!parsed) return null
+            if (parsed.kind === 'bibliography') return { kind: 'bibliography', text: bibText }
+            if (parsed.kind !== 'citation') return null
+            var ids = lib ? lib.resolveFieldItemIds(parsed, imported.refToId) : []
+            var groupRefs = ids
+              .map(function (id) {
+                return refById[id]
+              })
+              .filter(Boolean)
+            if (!groupRefs.length) return null
+            return { kind: 'citation', text: formatCitationGroupWithNumbers(groupRefs, numbers) }
+          })
+          var hasText = replacements.some(function (item) {
+            return item && item.kind === 'citation'
+          })
+          if (!hasText) throw new Error('未能生成接管后的引用文本')
+          var rewritten =
+            lib && typeof lib.rewriteWordOoxml === 'function'
+              ? lib.rewriteWordOoxml(document.ooxml, replacements)
+              : null
+          if (!rewritten || !rewritten.citations) {
+            throw new Error('未能在文档中接管引用')
+          }
+          return Word.run(function (context) {
+            context.document.body.insertOoxml(rewritten.xml, 'Replace')
+            return context.sync().then(function () {
+              state.cited = planData.ordered.slice()
+              saveCited()
+              updateFooter()
+              return {
+                citations: rewritten.citations,
+                bibliographies: rewritten.bibliographies,
+                created: (imported.response && imported.response.created) || 0,
+                matched: (imported.response && imported.response.matched) || 0
+              }
+            })
+          })
+        })
+      })
+    })
+  }
+
+  function performTakeover() {
+    if (isWordRuntime()) return wordTakeover()
+    if (getWpsApp()) return wpsTakeover()
+    return Promise.reject(new Error('当前宿主不支持接管引用'))
+  }
+
+  function runTakeover(fromRibbon) {
+    if (state.takeoverBusy) return
+    state.takeoverBusy = true
+    state.takeoverDismissed = false
+    if (state.foreignDetection) renderTakeoverBanner(state.foreignDetection)
+    detectForeignCitations()
+      .then(function (detection) {
+        state.foreignDetection = detection
+        if (!detection || !detection.citationCount) {
+          state.takeoverBusy = false
+          renderTakeoverBanner(detection)
+          if (fromRibbon) toast('未检测到 Zotero、EndNote 或 Mendeley 插入的引用')
+          return null
+        }
+        renderTakeoverBanner(detection)
+        return performTakeover().then(function (result) {
+          state.foreignDetection = null
+          state.takeoverBusy = false
+          renderTakeoverBanner(null)
+          updateFooter()
+          var message = '已接管 ' + result.citations + ' 处引用'
+          if (result.bibliographies) message += '、' + result.bibliographies + ' 个参考文献表'
+          if (result.created) message += '，新增 ' + result.created + ' 篇文献'
+          else if (result.matched) message += '，匹配 ' + result.matched + ' 篇已有文献'
+          toast(message)
+          doSearch(document.getElementById('lx-search').value)
+          return result
+        })
+      })
+      .catch(function (error) {
+        state.takeoverBusy = false
+        renderTakeoverBanner(state.foreignDetection)
+        toast(error && error.message ? error.message : '接管失败', true)
+      })
   }
 
   function getWpsApp() {
@@ -1001,8 +1471,25 @@
   }
 
   function fetchReferences(ids) {
-    return apiGet('/api/plugin/references?ids=' + encodeURIComponent(ids.join(','))).then(function (data) {
-      return data.items || []
+    var unique = []
+    ;(ids || []).forEach(function (id) {
+      if (id && unique.indexOf(id) < 0) unique.push(id)
+    })
+    if (!unique.length) return Promise.resolve([])
+    var chunks = []
+    for (var i = 0; i < unique.length; i += 100) chunks.push(unique.slice(i, i + 100))
+    return Promise.all(
+      chunks.map(function (chunk) {
+        return apiGet('/api/plugin/references?ids=' + encodeURIComponent(chunk.join(',')))
+      })
+    ).then(function (responses) {
+      var items = []
+      responses.forEach(function (data) {
+        ;(data && data.items ? data.items : []).forEach(function (item) {
+          items.push(item)
+        })
+      })
+      return items
     })
   }
 
@@ -1143,6 +1630,10 @@
       })
       return
     }
+    if (mode === 'takeover') {
+      runTakeover(true)
+      return
+    }
     if (mode === 'preferences') {
       openPreferences()
       return
@@ -1174,7 +1665,9 @@
       refreshStatus()
       Promise.all([doSearch(''), loadCited(), loadFormats()]).then(function () {
         updateFooter()
+        var mode = currentMode()
         applyMode()
+        if (mode !== 'takeover') refreshForeignDetection()
       })
       return
     }
@@ -1187,7 +1680,9 @@
         state.citations = wpsGetCitations()
         state.bibliographyBookmark = wpsGetBibliographyBookmark()
         updateFooter()
+        var mode = currentMode()
         applyMode()
+        if (mode !== 'takeover') refreshForeignDetection()
       })
       return
     }
@@ -1196,7 +1691,9 @@
     refreshStatus()
     Promise.all([doSearch(''), loadCited(), loadFormats()]).then(function () {
       updateFooter()
+      var mode = currentMode()
       applyMode()
+      if (mode !== 'takeover') refreshForeignDetection()
     })
   }
 

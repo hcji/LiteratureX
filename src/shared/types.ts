@@ -850,6 +850,7 @@ export interface BrowserExtensionInstallInfo {
   firefoxPath: string
   guidePath: string
   detected: Record<BrowserKind, boolean>
+  firefoxXpiPath: string | null
 }
 
 export interface BrowserOpenResult {
@@ -875,6 +876,7 @@ export interface PluginStatus {
   certExists: boolean
   wordTrusted: boolean
   token: string
+  resident: boolean
   browserExtensionPath: string
   browserExtensionGuidePath: string
   browserExtensionExists: boolean

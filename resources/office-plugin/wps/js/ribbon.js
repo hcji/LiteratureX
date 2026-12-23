@@ -2,6 +2,7 @@
 var LX_RIBBON_IMAGES = {
   btnAddEditCitation: 'images/citation.svg',
   btnAddEditBib: 'images/bibliography.svg',
+  btnTakeover: 'images/takeover.svg',
   btnRefresh: 'images/refresh.svg',
   btnPref: 'images/preferences.svg',
   btnAddNote: 'images/note.svg',
@@ -16,13 +17,76 @@ function GetUrlPath() {
   return value;
 }
 
+function IsResidentEnabled() {
+  var cfg = window.__LX_CONFIG__ || {};
+  return cfg.resident === true;
+}
+
 function OnAddinLoad(ribbonUI) {
   try {
     window.Application.ribbonUI = ribbonUI;
   } catch (error) {
     /* ribbonUI is optional for the task pane flow */
   }
+  try {
+    var app = window.Application;
+    if (app && app.ApiEvent && typeof app.ApiEvent.AddApiEventListener === 'function') {
+      app.ApiEvent.AddApiEventListener('DocumentOpen', function () {
+        SyncResidentFromService(true);
+      });
+      app.ApiEvent.AddApiEventListener('DocumentNew', function () {
+        SyncResidentFromService(true);
+      });
+    }
+  } catch (error) {
+    /* document events are optional */
+  }
+  setTimeout(function () {
+    SyncResidentFromService(true);
+  }, 800);
   return true;
+}
+
+function SyncResidentFromService(openAfter) {
+  var cfg = window.__LX_CONFIG__ || {};
+  if (!cfg.apiBase || typeof fetch !== 'function') {
+    if (openAfter) OpenLiteratureXTaskPaneIfResident();
+    return;
+  }
+  var settled = false;
+  var timer = setTimeout(function () {
+    if (settled) return;
+    settled = true;
+    if (openAfter) OpenLiteratureXTaskPaneIfResident();
+  }, 1500);
+  function finish(data) {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    if (data && typeof data.resident === 'boolean') cfg.resident = data.resident;
+    if (openAfter) OpenLiteratureXTaskPaneIfResident();
+  }
+  try {
+    fetch(cfg.apiBase + '/api/plugin/status', {
+      headers: { 'X-LiteratureX-Token': cfg.token || '' }
+    })
+      .then(function (response) {
+        return response && response.ok ? response.json() : null;
+      })
+      .then(function (data) {
+        finish(data);
+      })
+      .catch(function () {
+        finish(null);
+      });
+  } catch (error) {
+    finish(null);
+  }
+}
+
+function OpenLiteratureXTaskPaneIfResident() {
+  if (!IsResidentEnabled()) return;
+  OpenLiteratureXTaskPane('citation', true);
 }
 
 function GetImage(control) {
@@ -44,10 +108,10 @@ function RememberMode(mode) {
   }
 }
 
-function OpenLiteratureXTaskPane(mode) {
+function OpenLiteratureXTaskPane(mode, silent) {
   var app = window.Application;
   if (!app) {
-    alert('WPS 加载项尚未就绪，请重启 WPS 后再试。');
+    if (!silent) alert('WPS 加载项尚未就绪，请重启 WPS 后再试。');
     return;
   }
   var url = TaskPaneUrl(mode);
@@ -55,7 +119,12 @@ function OpenLiteratureXTaskPane(mode) {
   try {
     var existingId = app.PluginStorage.getItem('literaturex_taskpane_id');
     if (existingId) {
-      var existing = app.GetTaskPane(existingId);
+      var existing = null;
+      try {
+        existing = app.GetTaskPane(existingId);
+      } catch (error) {
+        existing = null;
+      }
       if (existing) {
         try {
           if (typeof existing.Navigate === 'function') existing.Navigate(url);
@@ -77,7 +146,9 @@ function OpenLiteratureXTaskPane(mode) {
       /* docking is best effort */
     }
   } catch (error) {
-    alert('无法打开 LiteratureX 任务窗格：' + (error && error.message ? error.message : error));
+    if (!silent) {
+      alert('无法打开 LiteratureX 任务窗格：' + (error && error.message ? error.message : error));
+    }
   }
 }
 
@@ -91,6 +162,9 @@ function OnAction(control) {
       break;
     case 'btnAddEditBib':
       OpenLiteratureXTaskPane('bibliography');
+      break;
+    case 'btnTakeover':
+      OpenLiteratureXTaskPane('takeover');
       break;
     case 'btnRefresh':
       OpenLiteratureXTaskPane('refresh');

@@ -14,7 +14,10 @@ const firefoxDir = path.join(outRoot, 'firefox')
 const packageJson = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
 const version = typeof packageJson.version === 'string' ? packageJson.version : '0.1.0'
 
-await rm(outRoot, { recursive: true, force: true })
+// Rebuild only the generated browser folders; keep any root-level artifacts
+// (for example a signed Firefox XPI placed next to them) untouched.
+await rm(chromeDir, { recursive: true, force: true })
+await rm(firefoxDir, { recursive: true, force: true })
 await mkdir(chromeDir, { recursive: true })
 
 await build({

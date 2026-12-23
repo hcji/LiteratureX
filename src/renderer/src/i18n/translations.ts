@@ -623,6 +623,10 @@ export const zh = {
   'settings.pluginRestartHint': '安装后请重启 Office 应用。',
   'settings.pluginGuideHint': 'Word：插入 → 获取加载项 → 上传生成的 manifest.xml。',
   'settings.pluginRequiresRunning': '插件运行期间需保持 LiteratureX 打开。',
+  'settings.pluginResident': '常驻任务窗格',
+  'settings.pluginResidentHint': '打开 WPS / Word 文档时自动显示 LiteratureX 任务窗格，并保持在工作区右侧。',
+  'settings.pluginResidentOn': '已开启插件常驻，重新打开文档后生效',
+  'settings.pluginResidentOff': '已关闭插件常驻',
   'settings.pluginError': '插件服务错误：{error}',
   'settings.pluginWpsPath': 'WPS 安装路径',
   'settings.pluginWordManifest': 'Word Manifest',
@@ -644,7 +648,7 @@ export const zh = {
   'settings.browserExtensionPending': '待安装',
   'settings.browserExtensionDialogTitle': '安装浏览器扩展',
   'settings.browserExtensionDialogDesc':
-    '浏览器不允许应用直接安装扩展。LiteratureX 已准备好文件，按下面步骤在浏览器中确认即可。',
+    'Firefox 可直接安装签名包；Chrome / Edge 仍需在浏览器中手动加载。LiteratureX 已准备好文件。',
   'settings.browserExtensionChromeEdge': 'Chrome / Edge',
   'settings.browserExtensionFirefox': 'Firefox 140+',
   'settings.browserExtensionCopyPath': '复制路径',
@@ -654,7 +658,13 @@ export const zh = {
   'settings.browserExtensionChromeSteps':
     '开启「开发者模式」→「加载已解压的扩展程序」→ 选择上面的 chrome 文件夹。',
   'settings.browserExtensionFirefoxSteps':
-    '选择「临时载入附加组件」→ 选择 firefox/manifest.json；重启 Firefox 后需重新载入。',
+    '选择「临时载入附加组件」→ 选择 firefox/manifest.json；重启 Firefox 后需重新载入。发行版内置签名包时可直接一键安装。',
+  'settings.browserExtensionFirefoxSignedSteps':
+    '点击「一键安装到 Firefox」并在弹窗中确认；也可把 .xpi 拖入 Firefox 窗口或双击安装。重启后仍然有效。',
+  'settings.browserExtensionFirefoxInstall': '一键安装到 Firefox',
+  'settings.browserExtensionFirefoxCopyXpi': '复制安装包路径',
+  'settings.browserExtensionFirefoxInstallOpened': '已在 Firefox 中打开安装确认，请点击「添加」完成安装。',
+  'settings.browserExtensionFirefoxInstallFailed': '无法打开 Firefox 安装页：{error}',
   'settings.browserExtensionWaiting': '等待扩展连接',
   'settings.browserExtensionConnectedHint': '扩展已连接，可在论文页点击图标保存。',
   'settings.browserExtensionDetected': '已检测到',
@@ -1532,6 +1542,10 @@ export const en: Record<TranslationKey, string> = {
   'settings.pluginRestartHint': 'Restart Office after installing.',
   'settings.pluginGuideHint': 'Word: Insert → Get Add-ins → Upload the generated manifest.xml.',
   'settings.pluginRequiresRunning': 'LiteratureX must stay running while the add-in is in use.',
+  'settings.pluginResident': 'Keep task pane resident',
+  'settings.pluginResidentHint': 'Automatically show and keep the LiteratureX task pane open when WPS / Word documents open.',
+  'settings.pluginResidentOn': 'Resident mode enabled. Reopen the document to apply it.',
+  'settings.pluginResidentOff': 'Resident mode disabled',
   'settings.pluginError': 'Plugin service error: {error}',
   'settings.pluginWpsPath': 'WPS install path',
   'settings.pluginWordManifest': 'Word manifest',
@@ -1553,7 +1567,7 @@ export const en: Record<TranslationKey, string> = {
   'settings.browserExtensionPending': 'Not installed',
   'settings.browserExtensionDialogTitle': 'Install browser extension',
   'settings.browserExtensionDialogDesc':
-    'Browsers do not allow apps to install extensions silently. LiteratureX has prepared the files; confirm them in your browser below.',
+    'Firefox can install the signed package directly; Chrome / Edge still need to be loaded manually. LiteratureX has prepared the files.',
   'settings.browserExtensionChromeEdge': 'Chrome / Edge',
   'settings.browserExtensionFirefox': 'Firefox 140+',
   'settings.browserExtensionCopyPath': 'Copy path',
@@ -1563,7 +1577,14 @@ export const en: Record<TranslationKey, string> = {
   'settings.browserExtensionChromeSteps':
     'Turn on Developer mode → Load unpacked → choose the chrome folder above.',
   'settings.browserExtensionFirefoxSteps':
-    'Choose Load Temporary Add-on → select firefox/manifest.json. Firefox forgets temporary add-ons after restart.',
+    'Choose Load Temporary Add-on → select firefox/manifest.json. Firefox forgets temporary add-ons after restart. Release builds bundle a signed package for one-click install.',
+  'settings.browserExtensionFirefoxSignedSteps':
+    'Click "Install in Firefox" and confirm the prompt; you can also drag the .xpi into a Firefox window or double-click it. It survives restarts.',
+  'settings.browserExtensionFirefoxInstall': 'Install in Firefox',
+  'settings.browserExtensionFirefoxCopyXpi': 'Copy package path',
+  'settings.browserExtensionFirefoxInstallOpened':
+    'Firefox is showing the install prompt. Click "Add" to finish.',
+  'settings.browserExtensionFirefoxInstallFailed': 'Could not open the Firefox install page: {error}',
   'settings.browserExtensionWaiting': 'Waiting for the extension to connect',
   'settings.browserExtensionConnectedHint': 'Extension connected. Click its icon on a paper page to save.',
   'settings.browserExtensionDetected': 'Detected',

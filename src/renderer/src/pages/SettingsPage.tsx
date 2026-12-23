@@ -687,6 +687,19 @@ function PluginSection() {
     }
   }
 
+  const toggleResident = async (enabled: boolean): Promise<void> => {
+    setBusy('resident')
+    try {
+      const next = await window.api.plugins.setResident(enabled)
+      setStatus(next)
+      toast.success(enabled ? t('settings.pluginResidentOn') : t('settings.pluginResidentOff'))
+    } catch (error) {
+      toast.error(errorMessage(error))
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const installBrowserExtension = async (): Promise<void> => {
     setBusy('browser-install')
     try {
@@ -738,6 +751,23 @@ function PluginSection() {
             {status?.httpsError ? (
               <p className="mt-1 text-[10px] text-destructive">{t('settings.pluginError', { error: status.httpsError })}</p>
             ) : null}
+          </div>
+
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-card px-3 py-2.5">
+            <div className="min-w-0">
+              <div className="text-[11.5px] font-medium">{t('settings.pluginResident')}</div>
+              <div className="mt-0.5 text-[10px] leading-relaxed text-muted-foreground">
+                {t('settings.pluginResidentHint')}
+              </div>
+            </div>
+            <div className="flex flex-shrink-0 items-center gap-2">
+              {busy === 'resident' ? <Spinner size={11} /> : null}
+              <Switch
+                checked={Boolean(status?.resident)}
+                disabled={Boolean(busy)}
+                onCheckedChange={(value) => void toggleResident(value)}
+              />
+            </div>
           </div>
 
           <section className="space-y-2">

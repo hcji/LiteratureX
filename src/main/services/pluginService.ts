@@ -22,6 +22,7 @@ import type {
   WordSetupResult
 } from '@shared/types'
 import { detectBrowsers, openBrowserPage } from './browserLauncher'
+import { cslItemToCreateInput } from './cslImport'
 import type { ArticleRepo } from '../db/repositories/articles'
 import type { PdfRepo } from '../db/repositories/pdfs'
 import type { MetadataService } from './metadata'
@@ -30,6 +31,7 @@ import type { PdfService } from './pdf'
 const execFileAsync = promisify(execFile)
 
 const MAX_CAPTURE_BODY = 2 * 1024 * 1024
+const MAX_IMPORT_BODY = 5 * 1024 * 1024
 const MAX_PDF_BYTES = 120 * 1024 * 1024
 const METADATA_TIMEOUT_MS = 12_000
 
@@ -67,6 +69,17 @@ const captureSchema = z.object({
 
 type CaptureBody = z.infer<typeof captureSchema>
 
+const referenceImportSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        ref: z.string().max(400).optional(),
+        item: z.unknown()
+      })
+    )
+    .max(1000)
+})
+
 function clean(value?: string | null): string | null {
   const trimmed = value?.trim()
   return trimmed ? trimmed : null
@@ -99,6 +112,7 @@ export interface PluginServiceOptions {
   httpPort?: number
   httpsPort?: number
   wpsAddonsDir?: string
+  resident?: boolean
   trustCertificate?: (certPath: string) => Promise<void>
   analyzeCitationFormat?: (
     example: string,
@@ -122,6 +136,7 @@ export class PluginService {
   private readonly manifestPath: string
   private readonly wpsAddonsDir: string
   private readonly formatsPath: string
+  private resident: boolean
   private extensionSeenAt = 0
   private extensionVersion: string | null = null
 
@@ -136,6 +151,7 @@ export class PluginService {
     this.manifestPath = path.join(this.wordDir, 'manifest.xml')
     this.formatsPath = path.join(this.wordDir, 'citation-formats.json')
     this.wpsAddonsDir = options.wpsAddonsDir ?? defaultWpsAddonsDir()
+    this.resident = options.resident === true
   }
 
   private get wpsTargetDir(): string {
@@ -158,11 +174,16 @@ export class PluginService {
     return path.join(this.options.dataDir, 'browser-extension')
   }
 
+  private get signedExtensionDir(): string {
+    return path.join(this.options.dataDir, 'signed-extensions')
+  }
+
   async start(): Promise<void> {
     if (this.started) return
     this.started = true
     await this.startHttp()
     await this.startHttps()
+    await this.syncInstalledWpsConfig().catch(() => undefined)
   }
 
   async stop(): Promise<void> {
@@ -262,6 +283,15 @@ export class PluginService {
       return
     }
     try {
+      if (pathname === '/extension/firefox.xpi' && method === 'GET') {
+        const xpiPath = this.firefoxSignedXpiPath()
+        if (!xpiPath) {
+          this.sendJson(response, 404, { error: 'Signed Firefox package is not available' })
+          return
+        }
+        await this.sendXpi(response, xpiPath)
+        return
+      }
       if (pathname === '/office' || pathname === '/office/' || pathname === '/office/index.html') {
         this.sendHtml(response, this.wordTaskpaneHtml(scheme))
         return
@@ -272,7 +302,14 @@ export class PluginService {
       }
       if (pathname.startsWith('/office/')) {
         const file = pathname.slice('/office/'.length)
-        const allowed = new Set(['app.js', 'app.css', 'icon-32.png', 'icon-80.png'])
+        const allowed = new Set([
+          'app.js',
+          'app.css',
+          'foreign-citations.js',
+          'icon-16.png',
+          'icon-32.png',
+          'icon-80.png'
+        ])
         if (allowed.has(file)) {
           const filePath = path.join(this.officeSource, 'shared', file)
           const contentType = file.endsWith('.js')
@@ -294,7 +331,8 @@ export class PluginService {
           this.sendJson(response, 200, {
             name: 'LiteratureX',
             version: this.options.version,
-            count: this.options.articles.list({ scope: 'library', limit: 1 }).total
+            count: this.options.articles.list({ scope: 'library', limit: 1 }).total,
+            resident: this.resident
           })
           return
         }
@@ -311,6 +349,10 @@ export class PluginService {
             .filter(Boolean)
             .slice(0, 200)
           this.sendJson(response, 200, { items: this.references(ids) })
+          return
+        }
+        if (pathname === '/api/plugin/references/import' && method === 'POST') {
+          await this.importReferences(request, response)
           return
         }
         if (pathname === '/api/plugin/formats' && method === 'GET') {
@@ -398,6 +440,50 @@ export class PluginService {
       if (article) result.push(this.toReference(article))
     }
     return result
+  }
+
+  private async importReferences(request: http.IncomingMessage, response: http.ServerResponse): Promise<void> {
+    let body: z.infer<typeof referenceImportSchema>
+    try {
+      body = referenceImportSchema.parse(await this.readJsonBody(request, MAX_IMPORT_BODY))
+    } catch (error) {
+      if (error instanceof PluginRequestError) throw error
+      if (error instanceof z.ZodError) {
+        throw new PluginRequestError(error.issues[0]?.message ?? 'Invalid reference payload', 400)
+      }
+      throw new PluginRequestError('Invalid reference payload', 400)
+    }
+    const results: Array<{
+      ref?: string
+      articleId: string | null
+      title?: string
+      created?: boolean
+      updated?: boolean
+      error?: string
+    }> = []
+    const ingested: string[] = []
+    for (const entry of body.items) {
+      const input = cslItemToCreateInput(entry.item)
+      if (!input) {
+        results.push({ ref: entry.ref, articleId: null, error: 'Missing title or DOI' })
+        continue
+      }
+      const result = this.options.articles.upsertFromSource(input, { inLibrary: true, source: input.source })
+      if (result.created || result.updated) ingested.push(result.article.id)
+      results.push({
+        ref: entry.ref,
+        articleId: result.article.id,
+        title: result.article.title,
+        created: result.created,
+        updated: result.updated
+      })
+    }
+    if (ingested.length) this.options.onArticlesIngested?.([...new Set(ingested)])
+    this.sendJson(response, 200, {
+      items: results,
+      created: results.filter((item) => item.created).length,
+      matched: results.filter((item) => item.articleId && !item.created).length
+    })
   }
 
   private touchExtensionClient(request: http.IncomingMessage): void {
@@ -757,6 +843,7 @@ export class PluginService {
       certExists: existsSync(this.certPath) && existsSync(this.keyPath),
       wordTrusted: existsSync(this.certPath) && existsSync(this.trustMarkerPath),
       token: this.options.token,
+      resident: this.resident,
       browserExtensionPath: this.browserExtensionPath(),
       browserExtensionGuidePath: this.browserExtensionGuidePath(),
       browserExtensionExists: existsSync(this.browserExtensionSource),
@@ -778,6 +865,39 @@ export class PluginService {
     return path.join(this.browserExtensionPath(), 'install.html')
   }
 
+  private firefoxSignedXpiPath(): string | null {
+    const candidates = [
+      path.join(this.signedExtensionDir, 'LiteratureX-firefox.xpi'),
+      path.join(this.browserExtensionPath(), 'LiteratureX-firefox.xpi'),
+      path.join(this.browserExtensionSource, 'LiteratureX-firefox.xpi')
+    ]
+    return candidates.find((candidate) => existsSync(candidate)) ?? null
+  }
+
+  private firefoxInstallUrl(): string | null {
+    if (!this.httpServer) return null
+    return `http://127.0.0.1:${this.httpPort}/extension/firefox.xpi`
+  }
+
+  async installFirefoxExtension(): Promise<BrowserOpenResult> {
+    if (!this.firefoxSignedXpiPath()) {
+      return {
+        opened: false,
+        browser: 'firefox',
+        error: 'The signed Firefox package is not bundled in this build'
+      }
+    }
+    const url = this.firefoxInstallUrl()
+    if (!url) {
+      return {
+        opened: false,
+        browser: 'firefox',
+        error: 'The local plugin server is not running'
+      }
+    }
+    return openBrowserPage('firefox', url)
+  }
+
   async prepareBrowserExtension(): Promise<BrowserExtensionInstallInfo> {
     if (!existsSync(this.browserExtensionSource)) {
       throw new Error('Browser extension files are not built')
@@ -785,12 +905,17 @@ export class PluginService {
     const target = this.browserExtensionPreparedPath
     await fs.mkdir(target, { recursive: true })
     await fs.cp(this.browserExtensionSource, target, { recursive: true, force: true })
+    const sourceXpi = path.join(this.browserExtensionSource, 'LiteratureX-firefox.xpi')
+    if (!existsSync(sourceXpi)) {
+      await fs.rm(path.join(target, 'LiteratureX-firefox.xpi'), { force: true })
+    }
     return {
       root: target,
       chromePath: path.join(target, 'chrome'),
       firefoxPath: path.join(target, 'firefox'),
       guidePath: path.join(target, 'install.html'),
-      detected: await detectBrowsers()
+      detected: await detectBrowsers(),
+      firefoxXpiPath: this.firefoxSignedXpiPath()
     }
   }
 
@@ -806,17 +931,7 @@ export class PluginService {
     await fs.mkdir(this.wpsTargetDir, { recursive: true })
     await fs.cp(source, this.wpsTargetDir, { recursive: true })
     await fs.cp(path.join(this.officeSource, 'shared'), path.join(this.wpsTargetDir, 'shared'), { recursive: true })
-    const config = {
-      apiBase: `http://127.0.0.1:${this.httpPort}`,
-      token: this.options.token,
-      host: 'wps',
-      version: this.options.version
-    }
-    await fs.writeFile(
-      path.join(this.wpsTargetDir, 'js', 'config.js'),
-      `window.__LX_CONFIG__ = ${JSON.stringify(config, null, 2)}\n`,
-      'utf8'
-    )
+    await this.writeWpsConfig(this.wpsTargetDir)
     await fs.writeFile(
       path.join(this.wpsTargetDir, 'manifest.xml'),
       `<?xml version="1.0" encoding="UTF-8"?>\n<JsPlugin>\n  <ApiVersion>1.0.0</ApiVersion>\n  <Name>LiteratureX</Name>\n  <Description>Insert citations and a bibliography from the LiteratureX library.</Description>\n</JsPlugin>\n`,
@@ -833,6 +948,32 @@ export class PluginService {
       xml = xml.replace(/<jsplugin\b[^>]*\bname="LiteratureX"[^>]*\/>\s*/gi, '')
       await fs.writeFile(this.wpsPublishPath, xml, 'utf8')
     }
+  }
+
+  async setResident(enabled: boolean): Promise<PluginStatus> {
+    this.resident = enabled === true
+    await this.syncInstalledWpsConfig().catch(() => undefined)
+    return this.status()
+  }
+
+  private async writeWpsConfig(targetDir: string): Promise<void> {
+    const config = {
+      apiBase: `http://127.0.0.1:${this.httpPort}`,
+      token: this.options.token,
+      host: 'wps',
+      version: this.options.version,
+      resident: this.resident
+    }
+    await fs.writeFile(
+      path.join(targetDir, 'js', 'config.js'),
+      `window.__LX_CONFIG__ = ${JSON.stringify(config, null, 2)}\n`,
+      'utf8'
+    )
+  }
+
+  private async syncInstalledWpsConfig(): Promise<void> {
+    if (!existsSync(path.join(this.wpsTargetDir, 'js'))) return
+    await this.writeWpsConfig(this.wpsTargetDir)
   }
 
   private async writePublishXml(): Promise<void> {
@@ -915,7 +1056,7 @@ export class PluginService {
   private async writeWordManifest(): Promise<void> {
     const base = `https://127.0.0.1:${this.httpsPort}`
     const manifest = `<?xml version="1.0" encoding="UTF-8"?>
-<OfficeApp xmlns="http://schemas.microsoft.com/office/appforoffice/1.1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="TaskPaneApp">
+<OfficeApp xmlns="http://schemas.microsoft.com/office/appforoffice/1.1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0" xsi:type="TaskPaneApp">
   <Id>6f2c2f1e-3c1a-4b7e-9c6d-4d2a5b8e7c41</Id>
   <Version>1.0.0.0</Version>
   <ProviderName>LiteratureX</ProviderName>
@@ -940,6 +1081,64 @@ export class PluginService {
     <SourceLocation DefaultValue="${base}/office/index.html" />
   </DefaultSettings>
   <Permissions>ReadWriteDocument</Permissions>
+  <VersionOverrides xmlns="http://schemas.microsoft.com/office/taskpaneappversionoverrides" xsi:type="VersionOverridesV1_0">
+    <Requirements>
+      <bt:Sets DefaultMinVersion="1.1">
+        <bt:Set Name="AddinCommands" MinVersion="1.1" />
+      </bt:Sets>
+    </Requirements>
+    <Hosts>
+      <Host xsi:type="Document">
+        <DesktopFormFactor>
+          <ExtensionPoint xsi:type="PrimaryCommandSurface">
+            <OfficeTab id="TabHome">
+              <Group id="LX.Group">
+                <Label resid="LX.Group.Label" />
+                <Icon>
+                  <bt:Image size="16" resid="LX.Icon.16" />
+                  <bt:Image size="32" resid="LX.Icon.32" />
+                  <bt:Image size="80" resid="LX.Icon.80" />
+                </Icon>
+                <Control xsi:type="Button" id="LX.OpenTaskpane">
+                  <Label resid="LX.Button.Label" />
+                  <Supertip>
+                    <Title resid="LX.Button.Label" />
+                    <Description resid="LX.Button.Tooltip" />
+                  </Supertip>
+                  <Icon>
+                    <bt:Image size="16" resid="LX.Icon.16" />
+                    <bt:Image size="32" resid="LX.Icon.32" />
+                    <bt:Image size="80" resid="LX.Icon.80" />
+                  </Icon>
+                  <Action xsi:type="ShowTaskpane">
+                    <TaskpaneId>Office.AutoShowTaskpaneWithDocument</TaskpaneId>
+                    <SourceLocation resid="LX.Taskpane.Url" />
+                  </Action>
+                </Control>
+              </Group>
+            </OfficeTab>
+          </ExtensionPoint>
+        </DesktopFormFactor>
+      </Host>
+    </Hosts>
+    <Resources>
+      <bt:Images>
+        <bt:Image id="LX.Icon.16" DefaultValue="${base}/office/icon-16.png" />
+        <bt:Image id="LX.Icon.32" DefaultValue="${base}/office/icon-32.png" />
+        <bt:Image id="LX.Icon.80" DefaultValue="${base}/office/icon-80.png" />
+      </bt:Images>
+      <bt:Urls>
+        <bt:Url id="LX.Taskpane.Url" DefaultValue="${base}/office/index.html" />
+      </bt:Urls>
+      <bt:ShortStrings>
+        <bt:String id="LX.Group.Label" DefaultValue="LiteratureX" />
+        <bt:String id="LX.Button.Label" DefaultValue="LiteratureX 参考文献" />
+      </bt:ShortStrings>
+      <bt:LongStrings>
+        <bt:String id="LX.Button.Tooltip" DefaultValue="搜索本地文库并插入引用与参考文献表" />
+      </bt:LongStrings>
+    </Resources>
+  </VersionOverrides>
 </OfficeApp>
 `
     await fs.mkdir(this.wordDir, { recursive: true })
@@ -953,7 +1152,8 @@ export class PluginService {
       apiBase: `${scheme}://${host}:${port}`,
       token: this.options.token,
       host: 'word',
-      version: this.options.version
+      version: this.options.version,
+      resident: this.resident
     }
     return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -967,6 +1167,7 @@ export class PluginService {
 </head>
 <body>
 <div id="app"></div>
+<script src="/office/foreign-citations.js"></script>
 <script src="/office/app.js"></script>
 </body>
 </html>`
@@ -992,6 +1193,21 @@ export class PluginService {
     try {
       const data = await fs.readFile(filePath)
       response.writeHead(200, { 'Content-Type': contentType })
+      response.end(data)
+    } catch {
+      response.writeHead(404)
+      response.end('Not found')
+    }
+  }
+
+  private async sendXpi(response: http.ServerResponse, filePath: string): Promise<void> {
+    try {
+      const data = await fs.readFile(filePath)
+      response.writeHead(200, {
+        'Content-Type': 'application/x-xpinstall',
+        'Content-Length': data.length,
+        'Content-Disposition': `inline; filename="${path.basename(filePath)}"`
+      })
       response.end(data)
     } catch {
       response.writeHead(404)

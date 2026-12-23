@@ -40,6 +40,8 @@ export function BrowserExtensionDialog({
   const chromeDetected = Boolean(info?.detected.chrome)
   const edgeDetected = Boolean(info?.detected.edge)
   const firefoxDetected = Boolean(info?.detected.firefox)
+  const firefoxXpiPath = info?.firefoxXpiPath ?? null
+  const firefoxSigned = Boolean(firefoxXpiPath)
   const chromiumDetectedLabel = [chromeDetected ? 'Chrome' : null, edgeDetected ? 'Edge' : null]
     .filter(Boolean)
     .join(' · ')
@@ -79,6 +81,21 @@ export function BrowserExtensionDialog({
   const openFolder = async (): Promise<void> => {
     try {
       await window.api.plugins.openFolder('browser')
+    } catch (error) {
+      toast.error(errorMessage(error))
+    }
+  }
+
+  const installFirefox = async (): Promise<void> => {
+    try {
+      const result = await window.api.plugins.installFirefoxExtension()
+      if (!result.opened) {
+        toast.error(
+          t('settings.browserExtensionFirefoxInstallFailed', { error: result.error ?? '' })
+        )
+        return
+      }
+      toast.success(t('settings.browserExtensionFirefoxInstallOpened'))
     } catch (error) {
       toast.error(errorMessage(error))
     }
@@ -172,15 +189,38 @@ export function BrowserExtensionDialog({
           <BrowserBlock
             title={t('settings.browserExtensionFirefox')}
             detected={firefoxDetected}
-            path={firefoxPath}
-            steps={t('settings.browserExtensionFirefoxSteps')}
+            path={firefoxXpiPath ?? firefoxPath}
+            steps={t(
+              firefoxSigned
+                ? 'settings.browserExtensionFirefoxSignedSteps'
+                : 'settings.browserExtensionFirefoxSteps'
+            )}
             actions={
               <>
-                <Button variant="outline" size="xs" onClick={() => void copy(firefoxPath, t('common.copied'))}>
-                  <Copy size={11} /> {t('settings.browserExtensionCopyPath')}
-                </Button>
+                {firefoxSigned ? (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => void installFirefox()}
+                    disabled={!firefoxDetected}
+                  >
+                    <Globe size={11} /> {t('settings.browserExtensionFirefoxInstall')}
+                  </Button>
+                ) : null}
                 <Button
                   variant="outline"
+                  size="xs"
+                  onClick={() => void copy(firefoxXpiPath ?? firefoxPath, t('common.copied'))}
+                >
+                  <Copy size={11} />{' '}
+                  {t(
+                    firefoxSigned
+                      ? 'settings.browserExtensionFirefoxCopyXpi'
+                      : 'settings.browserExtensionCopyPath'
+                  )}
+                </Button>
+                <Button
+                  variant="ghost"
                   size="xs"
                   onClick={() => void openBrowser('firefox', 'Firefox')}
                   disabled={!firefoxDetected}

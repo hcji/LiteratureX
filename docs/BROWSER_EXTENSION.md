@@ -1,6 +1,6 @@
 # Browser Extension (Chrome / Edge / Firefox)
 
-LiteratureX ships a local browser extension that saves article metadata and, when available, the PDF into the desktop library. It is a local-load extension: manifests, icons and permissions are store-ready, but this repository does not submit or sign store packages.
+LiteratureX ships a local browser extension that saves article metadata and, when available, the PDF into the desktop library. Chrome/Edge are loaded as unpacked extensions; Firefox uses an AMO-signed package so it can be installed with one click or by dragging the `.xpi`, and survives browser restarts.
 
 ## Architecture
 
@@ -39,18 +39,20 @@ extensions/
   public/                  popup/options HTML/CSS, icons, _locales, install.html, GUIDE.md
   build.mjs                esbuild IIFE bundles → resources/browser-extension/{chrome,firefox}
   package.mjs              store-ready zip files → release/
+  sign-firefox.mjs         AMO unlisted signing → <userData>/signed-extensions/LiteratureX-firefox.xpi
 ```
 
 Commands:
 
 ```bat
-npm run build:extension     # rebuild resources/browser-extension
-npm run package:extension   # zip both browsers into release/
-npm run typecheck           # includes extensions/tsconfig.json
-npm test                    # pretest rebuilds the extension
+npm run build:extension          # rebuild resources/browser-extension
+npm run package:extension        # zip both browsers into release/
+npm run sign:extension:firefox   # require AMO_API_KEY / AMO_API_SECRET; signed XPI
+npm run typecheck                # includes extensions/tsconfig.json
+npm test                         # pretest rebuilds the extension
 ```
 
-`resources/browser-extension/` is generated and git-ignored. `resources/` is copied into the packaged app by `electron-builder.yml` (`extraResources`), so the extension is available at `process.resourcesPath/resources/browser-extension`.
+`resources/browser-extension/` is generated and git-ignored. `resources/` is copied into the packaged app by `electron-builder.yml` (`extraResources`), so the extension is available at `process.resourcesPath/resources/browser-extension`. Signed Firefox packages are deliberately kept **outside the project**, under `<userData>/signed-extensions/`.
 
 ## Capture API
 
@@ -104,11 +106,11 @@ The token is stored in `chrome.storage.local` / `browser.storage.local`. No tele
 
 ## Loading
 
-Browsers do not allow an external app to install an extension silently. LiteratureX therefore assists with everything except the final browser confirmation:
+Browsers do not let an external app silently install an extension. Chrome/Edge therefore keep the manual confirmation; Firefox is signed and can be installed with one click, by dragging the `.xpi`, or by double-clicking it.
 
 1. Settings → Citation add-ins → Browser extension → **Install / update browser extension**.
 2. The app copies the extension to `<userData>/browser-extension` (stable, writable path) and opens a wizard with the exact paths.
-3. Use **Copy path** and **Open Chrome / Edge extensions** or **Open Firefox debugging**, then load the folder shown in the wizard.
+3. Chrome/Edge: use **Copy path** and **Open Chrome / Edge extensions**, then load the folder. Firefox: use **Install in Firefox**; or drag `<userData>/signed-extensions/LiteratureX-firefox.xpi` into Firefox / double-click it.
 4. Paste the token into the extension options and test the connection. The wizard shows **Connected** after the extension sends a heartbeat.
 
 **Chrome / Edge**
@@ -119,9 +121,32 @@ Browsers do not allow an external app to install an extension silently. Literatu
 
 **Firefox 140+**
 
-1. `about:debugging#/runtime/this-firefox` → Load Temporary Add-on.
-2. Select `<userData>/browser-extension/firefox/manifest.json`.
-3. Temporary add-ons disappear after restart. Permanent installation requires an AMO-signed package; signing/submission is out of scope for this repository.
+The app serves the signed package at `http://127.0.0.1:<httpPort>/extension/firefox.xpi` with `Content-Type: application/x-xpinstall`; **Install in Firefox** opens that URL in the detected Firefox. Installation is also possible by dragging the `.xpi` into a Firefox window, by double-clicking the file, or via `about:addons` → gear → **Install Add-on From File**.
+
+For temporary development, use `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on** → `firefox/manifest.json`. Temporary add-ons disappear after restart.
+
+### Signing the Firefox package
+
+Firefox release/beta only installs signed add-ons. Signing is free through AMO's unlisted (self-distribution) channel:
+
+1. Create API credentials at `https://addons.mozilla.org/developers/addon/api/key/`.
+2. Store them **outside the project** at `<userData>/secrets/amo.env` (Windows: `%APPDATA%\LiteratureX\secrets\amo.env`):
+
+```bat
+AMO_API_KEY=your-key
+AMO_API_SECRET=your-secret
+```
+
+   Alternatively set the same variables in the environment.
+3. Run `npm run sign:extension:firefox`.
+
+The script builds the extension, calls `web-ext sign --channel unlisted` with a temporary artifacts directory, and writes the signed package to `<userData>/signed-extensions/LiteratureX-firefox.xpi` plus a versioned copy in the same folder. The signed package is never written into the repository; the app serves the stable file at `/extension/firefox.xpi`.
+
+Packaged builds do not bundle the signed XPI. Distribute it alongside the app, or place it in the target machine's `<userData>/signed-extensions/` so the in-app one-click button appears; otherwise Firefox users can still drag/double-click the XPI.
+
+`LITERATUREX_AMO_ENV` and `LITERATUREX_SIGNED_EXTENSION_DIR` override the credentials file and output directory for CI.
+
+The AMO add-on ID is `browser-extension@literaturex.app` and the version comes from `package.json`; AMO rejects reusing an already signed version, so bump the app version for every signed release.
 
 If an older copy was loaded from the installation directory, remove it first and load the prepared folder. Chrome/Edge usually keep the unpacked extension until you remove it; Firefox temporary add-ons last only for the session.
 
@@ -130,10 +155,13 @@ If an older copy was loaded from the installation directory, remove it first and
 - **Connection failed**: LiteratureX must be running; check the HTTP port in Settings (default 47831) and the token.
 - **Metadata saved, no PDF**: the page may have no PDF link, the PDF may require a subscription/institutional login, or the cross-origin host permission was denied. The article remains in the library; download an OA copy in the app or drag the PDF in.
 - **Wrong article merged**: dedupe is DOI first, then exact normalized title + journal + year. Edit the metadata in the app to correct it.
-- **Firefox extension disappeared**: temporary add-ons do not survive browser restarts.
+- **Firefox extension disappeared**: temporary add-ons do not survive browser restarts. Install the signed `.xpi` instead.
+- **Firefox refuses to install the XPI**: the build is unsigned, or the same version was already signed on AMO. Run `npm run sign:extension:firefox` after bumping the app version.
+- **Install in Firefox does nothing**: Firefox was not detected or the local HTTP server is not running. Check Settings → technical info, or drag the `.xpi` into Firefox manually.
+- **The one-click button is missing**: the build has no signed XPI in `<userData>/signed-extensions/`. Run the signing script, or use the temporary add-on flow for development.
 
 ## Testing status
 
-- Integration tests cover the capture endpoint, DOI enrichment, dedupe, PDF upload/attach/idempotency/conflict, token auth and extension asset presence.
+- Integration tests cover the capture endpoint, DOI enrichment, dedupe, PDF upload/attach/idempotency/conflict, token auth, extension asset presence, and the signed Firefox XPI route when a package is present.
 - Unit tests cover the DOM scraper with Happy DOM.
 - The extension is manually loadable in Chrome/Edge and Firefox. Automated Firefox extension testing is not part of the repo; Chromium extension automation requires `npx playwright install chromium`.

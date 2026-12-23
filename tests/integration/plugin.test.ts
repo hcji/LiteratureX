@@ -159,6 +159,34 @@ describe('office plugin service', () => {
     expect(status.browserExtensionPath).toBe(info.root)
   })
 
+  it('serves an externally stored signed Firefox package for one-click install', async () => {
+    const port = service.status().httpPort
+    const sourceXpi = path.join(resourcesRoot, 'browser-extension', 'LiteratureX-firefox.xpi')
+    const externalXpi = path.join(dataDir, 'signed-extensions', 'LiteratureX-firefox.xpi')
+    const before = await fetch(`http://127.0.0.1:${port}/extension/firefox.xpi`)
+    if (!existsSync(sourceXpi)) expect(before.status).toBe(404)
+
+    const initial = await service.prepareBrowserExtension()
+    expect(Boolean(initial.firefoxXpiPath)).toBe(existsSync(sourceXpi))
+    if (!existsSync(sourceXpi)) {
+      const install = await service.installFirefoxExtension()
+      expect(install.opened).toBe(false)
+      expect(install.error).toContain('not bundled')
+    }
+
+    const xpi = Buffer.from('signed-firefox-xpi-fixture')
+    mkdirSync(path.dirname(externalXpi), { recursive: true })
+    writeFileSync(externalXpi, xpi)
+
+    const info = await service.prepareBrowserExtension()
+    expect(info.firefoxXpiPath).toBe(externalXpi)
+
+    const response = await fetch(`http://127.0.0.1:${port}/extension/firefox.xpi`)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('application/x-xpinstall')
+    expect(Buffer.from(await response.arrayBuffer()).equals(xpi)).toBe(true)
+  })
+
   it('captures browser page metadata, enriches by DOI and merges duplicates', async () => {
     enrichResult = {
       record: {
@@ -292,6 +320,80 @@ describe('office plugin service', () => {
     expect(notPdf.status).toBe(415)
   })
 
+  it('imports CSL items from foreign citation fields and deduplicates them', async () => {
+    const base = `http://127.0.0.1:${service.status().httpPort}/api/plugin/references/import`
+    const headers = { 'X-LiteratureX-Token': 'test-plugin-token', 'Content-Type': 'application/json' }
+    const payload = {
+      items: [
+        {
+          ref: 'doi:10.1021/acs.jnatprod.4c00123',
+          item: {
+            type: 'article-journal',
+            title: 'Deep Learning for Tandem Mass Spectra',
+            author: [{ family: 'Ji', given: 'Hongchao' }],
+            issued: { 'date-parts': [[2024]] },
+            'container-title': 'Journal of Natural Products',
+            volume: '87',
+            issue: '4',
+            page: '1001-1012',
+            DOI: '10.1021/acs.jnatprod.4c00123'
+          }
+        },
+        {
+          ref: 'title:thermal proximity coaggregation|2018',
+          item: {
+            type: 'article-journal',
+            title: 'Thermal proximity coaggregation',
+            author: [{ family: 'Tan', given: 'Chris Soon Heng' }],
+            issued: { 'date-parts': [[2018]] },
+            'container-title': 'Science',
+            DOI: '10.1126/science.aan0346'
+          }
+        }
+      ]
+    }
+    const response = await fetch(base, { method: 'POST', headers, body: JSON.stringify(payload) })
+    expect(response.status).toBe(200)
+    const result = (await response.json()) as {
+      items: Array<{ ref: string; articleId: string; created: boolean; matched?: boolean }>
+      created: number
+      matched: number
+    }
+    expect(result.created).toBe(1)
+    expect(result.matched).toBe(1)
+    expect(result.items[0]?.articleId).toBe(articleId)
+    expect(result.items[0]?.created).toBe(false)
+    const importedId = result.items[1]?.articleId
+    expect(importedId).toBeTruthy()
+    expect(result.items[1]?.created).toBe(true)
+    const imported = articles.get(importedId!)
+    expect(imported?.title).toBe('Thermal proximity coaggregation')
+    expect(imported?.authors.map((author) => author.name)).toEqual(['Chris Soon Heng Tan'])
+    expect(imported?.journalTitle).toBe('Science')
+    expect(imported?.year).toBe(2018)
+    expect(imported?.doi).toBe('10.1126/science.aan0346')
+    expect(imported?.inLibrary).toBe(true)
+    expect(ingested).toHaveLength(1)
+    expect(ingested[0]).toEqual(expect.arrayContaining([articleId, importedId!]))
+
+    const missing = await fetch(base, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ items: [{ ref: 'bad', item: {} }] })
+    })
+    expect(missing.status).toBe(200)
+    const missingPayload = (await missing.json()) as { items: Array<{ articleId: string | null; error?: string }> }
+    expect(missingPayload.items[0]?.articleId).toBeNull()
+    expect(missingPayload.items[0]?.error).toContain('Missing title or DOI')
+
+    const invalid = await fetch(base, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ items: 'nope' })
+    })
+    expect(invalid.status).toBe(400)
+  })
+
   it('lists public citation formats and saves LLM-learned formats', async () => {
     const port = service.status().httpPort
     const headers = { 'X-LiteratureX-Token': 'test-plugin-token', 'Content-Type': 'application/json' }
@@ -340,12 +442,26 @@ describe('office plugin service', () => {
     expect(existsSync(path.join(result.path, 'index.html'))).toBe(true)
     expect(existsSync(path.join(result.path, 'ui', 'taskpane.html'))).toBe(true)
     expect(existsSync(path.join(result.path, 'shared', 'app.js'))).toBe(true)
+    expect(existsSync(path.join(result.path, 'shared', 'foreign-citations.js'))).toBe(true)
+    expect(readFileSync(path.join(result.path, 'ui', 'taskpane.html'), 'utf8')).toContain('foreign-citations.js')
     const config = readFileSync(path.join(result.path, 'js', 'config.js'), 'utf8')
     expect(config).toContain('test-plugin-token')
+    expect(config).toContain('"resident": false')
+    expect(service.status().resident).toBe(false)
+    const residentStatus = await service.setResident(true)
+    expect(residentStatus.resident).toBe(true)
+    expect(readFileSync(path.join(result.path, 'js', 'config.js'), 'utf8')).toContain('"resident": true')
+    const statusResponse = await fetch(`http://127.0.0.1:${service.status().httpPort}/api/plugin/status`, {
+      headers: { 'X-LiteratureX-Token': 'test-plugin-token' }
+    })
+    expect(((await statusResponse.json()) as { resident: boolean }).resident).toBe(true)
+    await service.setResident(false)
+    expect(readFileSync(path.join(result.path, 'js', 'config.js'), 'utf8')).toContain('"resident": false')
     const ribbon = readFileSync(path.join(result.path, 'ribbon.xml'), 'utf8')
     for (const id of [
       'btnAddEditCitation',
       'btnAddEditBib',
+      'btnTakeover',
       'btnRefresh',
       'btnPref',
       'btnAddNote',
@@ -358,6 +474,7 @@ describe('office plugin service', () => {
     expect(ribbon).toContain('插入/编辑引用')
     expect(existsSync(path.join(result.path, 'images', 'citation.svg'))).toBe(true)
     expect(existsSync(path.join(result.path, 'images', 'bibliography.svg'))).toBe(true)
+    expect(existsSync(path.join(result.path, 'images', 'takeover.svg'))).toBe(true)
     const publish = readFileSync(result.publishXml, 'utf8')
     expect(publish).toContain('name="LiteratureX"')
     expect(publish).toContain('name="Other"')
@@ -381,6 +498,10 @@ describe('office plugin service', () => {
     const manifest = readFileSync(result.manifestPath, 'utf8')
     expect(manifest).toContain(`https://127.0.0.1:${status.httpsPort}/office/index.html`)
     expect(manifest).toContain('ReadWriteDocument')
+    expect(manifest).toContain('VersionOverrides')
+    expect(manifest).toContain('Office.AutoShowTaskpaneWithDocument')
+    expect(manifest).toContain('AddinCommands')
+    expect(manifest).toContain('/office/icon-16.png')
 
     const html = await new Promise<string>((resolve, reject) => {
       https
@@ -400,5 +521,7 @@ describe('office plugin service', () => {
     expect(html).toContain('office.js')
     expect(html).toContain('test-plugin-token')
     expect(html).toContain('/office/app.js')
+    expect(html).toContain('/office/foreign-citations.js')
+    expect(html).toContain('"resident":false')
   })
 })

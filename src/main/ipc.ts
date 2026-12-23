@@ -96,6 +96,9 @@ export function registerIpcHandlers(ctx: AppContext, deps: IpcDependencies): voi
   handle('plugins:installWps', () => ctx.installWpsPlugin())
   handle('plugins:uninstallWps', () => ctx.uninstallWpsPlugin())
   handle('plugins:setupWord', () => ctx.setupWordPlugin())
+  handle('plugins:setResident', (_event, enabled: unknown) =>
+    ctx.setPluginResident(z.boolean().parse(enabled))
+  )
   handle('plugins:openFolder', async (_event, kind: unknown) => {
     const value = z.enum(['wps', 'word', 'browser']).parse(kind)
     const status = ctx.pluginStatus()
@@ -119,6 +122,7 @@ export function registerIpcHandlers(ctx: AppContext, deps: IpcDependencies): voi
   handle('plugins:openBrowser', (_event, kind: unknown) =>
     ctx.openBrowserExtensionPage(z.enum(['chrome', 'edge', 'firefox']).parse(kind))
   )
+  handle('plugins:installFirefoxExtension', () => ctx.installFirefoxExtension())
 
   // ---------- Dashboard / interest profile ----------
   handle('dashboard:get', () => ctx.dashboard())
