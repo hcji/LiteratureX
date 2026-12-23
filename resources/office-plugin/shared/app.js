@@ -24,7 +24,8 @@
     started: false,
     foreignDetection: null,
     takeoverBusy: false,
-    takeoverDismissed: false
+    takeoverDismissed: false,
+    cslInstallingId: null
   }
   var bookmarkSeq = 0
 
@@ -84,11 +85,18 @@
       '      <div class="lx-section-title">引用格式</div>' +
       '      <div class="lx-format-list" id="lx-format-list"></div>' +
       '      <label class="lx-toggle"><input type="checkbox" id="lx-numbered"> 参考文献列表显示序号</label>' +
-      '      <button type="button" class="lx-link" id="lx-public-styles">打开公开 CSL 样式库 ↗</button>' +
+      '      <div class="lx-section-title" style="margin-top:14px">从 Zotero 样式库下载 CSL 格式</div>' +
+      '      <div class="lx-row">' +
+      '        <input type="search" class="lx-example lx-csl-query" id="lx-csl-query" placeholder="搜索样式名称，如 Nature Communications、APA" autocomplete="off">' +
+      '        <button type="button" class="lx-btn" id="lx-csl-search">搜索</button>' +
+      '      </div>' +
+      '      <div class="lx-csl-results" id="lx-csl-results"></div>' +
+      '      <div class="lx-analyze-status" id="lx-csl-status"></div>' +
+      '      <button type="button" class="lx-link" id="lx-public-styles">在浏览器中打开 Zotero 样式库 ↗</button>' +
       '      <div class="lx-section-title" style="margin-top:14px">从示例学习格式（LLM）</div>' +
       '      <textarea class="lx-example" id="lx-example" rows="4" placeholder="粘贴一个参考文献示例，例如：Ji, H., Wang, M. Deep learning for mass spectra. J. Nat. Prod., 2024, 87(4), 1001-1012."></textarea>' +
       '      <div class="lx-row"><button type="button" class="lx-btn primary" id="lx-analyze">分析并保存格式</button><span class="lx-analyze-status" id="lx-analyze-status"></span></div>' +
-      '      <div class="lx-hint">公开样式库提供 CSL 格式；示例分析会把格式保存为本地模板，之后可随时选用。</div>' +
+      '      <div class="lx-hint">下载的 CSL 样式会出现在上方引用格式列表中，可用于引用与参考文献；示例分析会把格式保存为本地模板。</div>' +
       '    </div>' +
       '  </div>' +
       '</div>'
@@ -122,11 +130,23 @@
       if (event.target && event.target.id === 'lx-prefs') closePreferences()
     })
     document.getElementById('lx-public-styles').addEventListener('click', function () {
-      try {
-        window.open(state.publicStyleUrl, '_blank')
-      } catch (error) {
-        toast('无法打开样式库：' + (error && error.message ? error.message : error), true)
-      }
+      apiSend('POST', '/api/plugin/open-style-library', {})
+        .then(function () {
+          toast('已在浏览器中打开 Zotero 样式库')
+        })
+        .catch(function (error) {
+          toast('无法打开样式库：' + (error && error.message ? error.message : error), true)
+        })
+    })
+    document.getElementById('lx-csl-search').addEventListener('click', searchCslStyles)
+    document.getElementById('lx-csl-query').addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') searchCslStyles()
+    })
+    document.getElementById('lx-csl-results').addEventListener('click', function (event) {
+      var target = event.target
+      while (target && target !== this && !target.getAttribute) target = target.parentNode
+      var styleId = target && target.getAttribute ? target.getAttribute('data-csl-install') : null
+      if (styleId) installCslStyle(styleId)
     })
     document.getElementById('lx-analyze').addEventListener('click', analyzeExample)
     document.getElementById('lx-numbered').addEventListener('change', function (event) {
@@ -272,6 +292,124 @@
       })
   }
 
+  function isCslFormat(format) {
+    return Boolean(format && format.source === 'csl' && format.cslStyleId)
+  }
+
+  function cslFormatByStyleId(styleId) {
+    for (var i = 0; i < state.formats.length; i += 1) {
+      if (state.formats[i] && state.formats[i].cslStyleId === styleId) return state.formats[i]
+    }
+    return null
+  }
+
+  function renderCslResults() {
+    var container = document.getElementById('lx-csl-results')
+    if (!container) return
+    var items = state.cslSearchItems || []
+    if (!items.length) {
+      container.innerHTML = ''
+      return
+    }
+    container.innerHTML = items
+      .map(function (item) {
+        var installed = Boolean(cslFormatByStyleId(item.styleId))
+        var installing = state.cslInstallingId === item.styleId
+        var formatLabel =
+          item.format === 'numeric'
+            ? '数字'
+            : item.format === 'author-date'
+              ? '作者-年份'
+              : item.format === 'note'
+                ? '脚注'
+                : item.format || ''
+        var meta = [formatLabel, (item.fields || []).slice(0, 2).join(' / '), item.styleId]
+          .filter(Boolean)
+          .join(' · ')
+        return (
+          '<div class="lx-csl-item">' +
+          '<div class="lx-csl-item-body">' +
+          '<div class="lx-csl-item-title">' +
+          escapeHtml(item.title) +
+          '</div>' +
+          '<div class="lx-csl-item-meta">' +
+          escapeHtml(meta) +
+          '</div>' +
+          '</div>' +
+          '<button type="button" class="lx-btn' +
+          (installed ? '' : ' primary') +
+          ' lx-csl-install-btn" data-csl-install="' +
+          escapeHtml(item.styleId) +
+          '"' +
+          (installed || state.cslInstallingId ? ' disabled' : '') +
+          '>' +
+          (installing ? '下载中…' : installed ? '已安装' : '下载') +
+          '</button>' +
+          '</div>'
+        )
+      })
+      .join('')
+  }
+
+  function searchCslStyles() {
+    var input = document.getElementById('lx-csl-query')
+    var query = input ? input.value.trim() : ''
+    if (!query) {
+      toast('请输入 CSL 样式名称', true)
+      return
+    }
+    var status = document.getElementById('lx-csl-status')
+    var container = document.getElementById('lx-csl-results')
+    if (status) status.textContent = '正在联网搜索 Zotero 样式库…'
+    if (container) container.innerHTML = ''
+    state.cslSearchItems = []
+    apiGet('/api/plugin/csl/search?q=' + encodeURIComponent(query))
+      .then(function (data) {
+        state.cslSearchItems = data && Array.isArray(data.items) ? data.items : []
+        var total = data && typeof data.total === 'number' ? data.total : state.cslSearchItems.length
+        if (status) {
+          status.textContent = state.cslSearchItems.length
+            ? '找到 ' +
+              total +
+              ' 个样式' +
+              (total > state.cslSearchItems.length ? '，显示前 ' + state.cslSearchItems.length + ' 个' : '')
+            : '未找到匹配的样式'
+        }
+        renderCslResults()
+      })
+      .catch(function (error) {
+        if (status) status.textContent = ''
+        toast(error && error.message ? error.message : '搜索 CSL 样式失败', true)
+      })
+  }
+
+  function installCslStyle(styleId) {
+    if (state.cslInstallingId) return
+    state.cslInstallingId = styleId
+    renderCslResults()
+    var status = document.getElementById('lx-csl-status')
+    if (status) status.textContent = '正在下载并解析样式…'
+    apiSend('POST', '/api/plugin/csl/install', { styleId: styleId })
+      .then(function (data) {
+        return loadFormats().then(function () {
+          var format = data && data.format ? data.format : cslFormatByStyleId(styleId)
+          if (format && format.id) selectFormat(format.id)
+          renderResults()
+          renderFormatList()
+          if (status) status.textContent = '已下载并启用：' + (format ? format.name : styleId)
+          toast('已下载并启用 CSL 样式' + (format ? '：' + format.name : ''))
+        })
+      })
+      .catch(function (error) {
+        if (status) status.textContent = ''
+        toast(error && error.message ? error.message : '下载 CSL 样式失败', true)
+      })
+      .then(function () {
+        state.cslInstallingId = null
+        renderCslResults()
+      })
+  }
+
   function familyName(name) {
     var value = String(name || '').trim()
     if (!value) return ''
@@ -298,7 +436,9 @@
         var authors = (ref.authors || []).slice(0, 3).join(', ')
         if ((ref.authors || []).length > 3) authors += ' et al.'
         var meta = [authors, ref.journalTitle, ref.year].filter(Boolean).join(' · ')
-        var preview = formatTemplate(state.template ? state.template.inText : '[{index}]', ref, 1)
+        var preview = isCslFormat(state.template)
+          ? 'CSL · ' + (state.template.name || '')
+          : formatTemplate(state.template ? state.template.inText : '[{index}]', ref, 1)
         var checked = state.selected[ref.id] ? ' checked' : ''
         return (
           '<div class="lx-item">' +
@@ -970,11 +1110,18 @@
     })
   }
 
-  function insertText(text) {
+  function insertText(text, superscript) {
     if (isWordRuntime()) {
       return wordRunUntracked(function (context) {
         var range = context.document.getSelection()
-        range.insertText(text, Word.InsertLocation.end)
+        var inserted = range.insertText(text, Word.InsertLocation.end)
+        if (superscript && inserted && inserted.font) {
+          try {
+            inserted.font.superscript = true
+          } catch (error) {
+            /* superscript formatting is best effort */
+          }
+        }
         return context.sync()
       })
     }
@@ -983,17 +1130,28 @@
     if (!app.Selection) return Promise.reject(new Error('请先在文档中放置光标'))
     var editState = beginWpsEdit()
     try {
-      app.Selection.TypeText(text)
+      var doc = app.ActiveDocument
+      var selection = app.Selection
+      var start = selection.Start
+      selection.TypeText(text)
+      if (superscript && doc) {
+        try {
+          var insertedRange = doc.Range(start, selection.End)
+          insertedRange.Font.Superscript = true
+        } catch (error) {
+          /* superscript formatting is best effort */
+        }
+      }
     } finally {
       endWpsEdit(editState)
     }
     return Promise.resolve()
   }
 
-  function insertTrackedCitation(text, ids) {
+  function insertTrackedCitation(text, ids, superscript) {
     var app = getWpsApp()
     if (!app || !app.Selection || !app.ActiveDocument) {
-      return insertText(text + ' ').then(function () {
+      return insertText(text + ' ', superscript).then(function () {
         return false
       })
     }
@@ -1007,6 +1165,13 @@
         var end = selection.End
         var name = 'LXCITE_' + Date.now() + '_' + Math.floor(Math.random() * 1000)
         doc.Bookmarks.Add(name, doc.Range(start, end))
+        if (superscript) {
+          try {
+            doc.Range(start, end).Font.Superscript = true
+          } catch (error) {
+            /* superscript formatting is best effort */
+          }
+        }
         state.citations.push({ bookmark: name, ids: ids.slice() })
         wpsSaveCitations(state.citations)
         selection.TypeText(' ')
@@ -1015,7 +1180,7 @@
       }
       return Promise.resolve(true)
     } catch (error) {
-      return insertText(text + ' ').then(function () {
+      return insertText(text + ' ', superscript).then(function () {
         return false
       })
     }
@@ -1074,48 +1239,79 @@
       return a.start - b.start
     })
     var ids = []
+    var ordered = []
     found.forEach(function (citation) {
       citation.entry.ids.forEach(function (id) {
         if (ids.indexOf(id) < 0) ids.push(id)
+        if (ordered.indexOf(id) < 0) ordered.push(id)
       })
     })
-    return fetchReferences(ids)
-      .then(function (refs) {
+    var formatting
+    if (isCslFormat(state.template)) {
+      formatting = apiSend('POST', '/api/plugin/csl/format', {
+        styleId: state.template.cslStyleId,
+        clusters: found.map(function (citation) {
+          return citation.entry.ids
+        }),
+        orderedIds: ordered
+      }).then(function (data) {
+        var list = data && Array.isArray(data.citations) ? data.citations : []
+        return found.map(function (citation, index) {
+          var item = list[index]
+          if (!item || !item.text) return null
+          return { text: item.text, sup: Boolean(item.sup) }
+        })
+      })
+    } else {
+      formatting = fetchReferences(ids).then(function (refs) {
         var refById = {}
         refs.forEach(function (ref) {
           refById[ref.id] = ref
         })
         var numbers = {}
-        var ordered = []
-        found.forEach(function (citation) {
-          citation.entry.ids.forEach(function (id) {
-            if (!numbers[id]) {
-              numbers[id] = Object.keys(numbers).length + 1
-              ordered.push(id)
-            }
-          })
+        ordered.forEach(function (id, index) {
+          numbers[id] = index + 1
         })
+        return found.map(function (citation) {
+          var groupRefs = citation.entry.ids
+            .map(function (id) {
+              return refById[id]
+            })
+            .filter(Boolean)
+          if (!groupRefs.length) return null
+          return {
+            text: formatCitationGroupWithNumbers(groupRefs, numbers),
+            sup: null
+          }
+        })
+      })
+    }
+    return formatting
+      .then(function (results) {
         var editState = beginWpsEdit()
         try {
-          found.forEach(function (citation) {
-            var groupRefs = citation.entry.ids
-              .map(function (id) {
-                return refById[id]
-              })
-              .filter(Boolean)
-            if (!groupRefs.length) return
-            var text = formatCitationGroupWithNumbers(groupRefs, numbers)
+          found.forEach(function (citation, index) {
+            var formatted = results[index]
+            if (!formatted || !formatted.text) return
             try {
               var bookmark = doc.Bookmarks.Item(citation.name)
               if (!bookmark) return
               var start = bookmark.Range.Start
-              bookmark.Range.Text = text
+              bookmark.Range.Text = formatted.text
+              if (formatted.sup != null) {
+                try {
+                  doc.Range(start, start + formatted.text.length).Font.Superscript =
+                    formatted.sup === true
+                } catch (error) {
+                  /* superscript formatting is best effort */
+                }
+              }
               try {
                 doc.Bookmarks.Item(citation.name).Delete()
               } catch (error) {
                 /* bookmark may be removed by the text assignment */
               }
-              doc.Bookmarks.Add(citation.name, doc.Range(start, start + text.length))
+              doc.Bookmarks.Add(citation.name, doc.Range(start, start + formatted.text.length))
             } catch (error) {
               /* skip a citation that the host cannot rewrite */
             }
@@ -1123,7 +1319,7 @@
         } finally {
           endWpsEdit(editState)
         }
-        state.cited = ordered
+        state.cited = ordered.slice()
         state.citations = found.map(function (citation) {
           return citation.entry
         })
@@ -1202,12 +1398,9 @@
     if (!bookmark) return Promise.resolve(false)
     var ids = state.cited.slice()
     if (!ids.length) return Promise.resolve(false)
-    return fetchReferences(ids)
-      .then(function (refs) {
-        if (!refs.length) return false
-        var entries = refs.map(function (ref, index) {
-          return formatBibliography(ref, index + 1)
-        })
+    return getBibliographyEntriesForIds(ids)
+      .then(function (entries) {
+        if (!entries.length) return false
         var text = state.bibliographyPlain
           ? entries.join('\r')
           : '\r参考文献\r' + entries.join('\r')
@@ -1326,6 +1519,7 @@
   function formatSourceLabel(source) {
     if (source === 'public') return '公开'
     if (source === 'custom') return '自定义'
+    if (source === 'csl') return 'CSL'
     return '内置'
   }
 
@@ -1347,8 +1541,12 @@
       .map(function (format) {
         var checked = format.id === state.formatId ? ' checked' : ''
         var remove =
-          format.source === 'custom'
-            ? '<button type="button" class="lx-link danger" data-delete-format="' + escapeHtml(format.id) + '">删除</button>'
+          format.source === 'custom' || format.source === 'csl'
+            ? '<button type="button" class="lx-link danger" data-delete-format="' +
+              escapeHtml(format.id) +
+              '">' +
+              (format.source === 'csl' ? '移除' : '删除') +
+              '</button>'
             : ''
         return (
           '<label class="lx-format-item" data-format-id="' + escapeHtml(format.id) + '">' +
@@ -1452,11 +1650,11 @@
     })
     menu.appendChild(useItem)
 
-    if (format.source === 'custom') {
+    if (format.source === 'custom' || format.source === 'csl') {
       var deleteItem = document.createElement('button')
       deleteItem.type = 'button'
       deleteItem.className = 'lx-context-item danger'
-      deleteItem.textContent = '删除格式'
+      deleteItem.textContent = format.source === 'csl' ? '移除 CSL 样式' : '删除格式'
       deleteItem.addEventListener('click', function () {
         closeFormatMenu()
         deleteFormat(format.id)
@@ -1546,7 +1744,9 @@
 
   function syncNumberedCheckbox() {
     var checkbox = document.getElementById('lx-numbered')
-    if (checkbox) checkbox.checked = formatNumbered(state.template)
+    if (!checkbox) return
+    checkbox.checked = formatNumbered(state.template)
+    checkbox.disabled = isCslFormat(state.template)
   }
 
   function formatBibliography(ref, index) {
@@ -1596,6 +1796,39 @@
     })
   }
 
+  function formatCitationForState(refs, ids) {
+    if (isCslFormat(state.template)) {
+      return apiSend('POST', '/api/plugin/csl/format', {
+        styleId: state.template.cslStyleId,
+        clusters: [ids],
+        orderedIds: state.cited.slice()
+      }).then(function (data) {
+        var item = data && Array.isArray(data.citations) && data.citations[0] ? data.citations[0] : null
+        return {
+          text: item && item.text ? item.text : '',
+          sup: Boolean(item && item.sup)
+        }
+      })
+    }
+    return Promise.resolve({ text: formatCitationGroup(refs), sup: false })
+  }
+
+  function getBibliographyEntriesForIds(ids) {
+    if (isCslFormat(state.template)) {
+      return apiSend('POST', '/api/plugin/csl/format', {
+        styleId: state.template.cslStyleId,
+        bibliographyIds: ids
+      }).then(function (data) {
+        return data && Array.isArray(data.bibliography) ? data.bibliography : []
+      })
+    }
+    return fetchReferences(ids).then(function (refs) {
+      return refs.map(function (ref, index) {
+        return formatBibliography(ref, index + 1)
+      })
+    })
+  }
+
   function insertCitation() {
     var ids = selectedIds()
     if (!ids.length) return
@@ -1609,11 +1842,14 @@
       })
       saveCited()
       return fetchReferences(ids).then(function (refs) {
-        var text = formatCitationGroup(refs)
-        return insertTrackedCitation(text, ids).then(function (tracked) {
-          return (tracked ? refreshCitations() : Promise.resolve(false)).then(function () {
-            updateFooter()
-            toast('已插入引用 ' + text)
+        return formatCitationForState(refs, ids).then(function (formatted) {
+          var text = formatted.text
+          if (!text) throw new Error('未能生成引用文本')
+          return insertTrackedCitation(text, ids, formatted.sup).then(function (tracked) {
+            return (tracked ? refreshCitations() : Promise.resolve(false)).then(function () {
+              updateFooter()
+              toast('已插入引用 ' + text)
+            })
           })
         })
       })
@@ -1633,10 +1869,8 @@
       state.cited = ids.slice()
       saveCited()
     }
-    return fetchReferences(ids).then(function (refs) {
-      var entries = refs.map(function (ref, index) {
-        return formatBibliography(ref, index + 1)
-      })
+    return getBibliographyEntriesForIds(ids).then(function (entries) {
+      if (!entries.length) throw new Error('未能生成参考文献条目')
       return insertBibliographyTracked(entries).then(function (tracked) {
         updateFooter()
         toast(tracked ? '已插入参考文献表（可通过刷新更新）' : '已插入参考文献表（' + entries.length + ' 条）')
@@ -1673,15 +1907,11 @@
           toast('请先选择文献或插入引用', true)
           return
         }
-        return fetchReferences(ids).then(function (refs) {
-          var text = refs
-            .map(function (ref, index) {
-              return formatBibliography(ref, index + 1)
-            })
-            .join('\n')
+        return getBibliographyEntriesForIds(ids).then(function (entries) {
+          var text = entries.join('\n')
           if (navigator.clipboard && navigator.clipboard.writeText) {
             return navigator.clipboard.writeText(text).then(function () {
-              toast('参考文献已复制到剪贴板（' + refs.length + ' 条）')
+              toast('参考文献已复制到剪贴板（' + entries.length + ' 条）')
             })
           }
           toast('当前环境不支持剪贴板导出', true)

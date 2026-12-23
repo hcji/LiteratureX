@@ -86,6 +86,7 @@ export interface AppContextOptions {
   resourcesRoot: string
   secretBox: SecretBox
   fetchImpl?: typeof fetch
+  openExternalUrl?: (url: string) => Promise<void>
   emit?: (event: { type: string; payload?: unknown }) => void
 }
 
@@ -203,6 +204,8 @@ export class AppContext {
       httpPort: envPort('LITERATUREX_PLUGIN_HTTP_PORT'),
       httpsPort: envPort('LITERATUREX_PLUGIN_HTTPS_PORT'),
       resident: this.settingsRepo.getRaw<boolean>('plugin_resident') === true,
+      fetchImpl: options.fetchImpl,
+      openExternalUrl: options.openExternalUrl,
       analyzeCitationFormat: (example, language) => this.classifier.analyzeCitationFormat(example, language)
     })
   }

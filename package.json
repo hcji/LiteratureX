@@ -30,6 +30,8 @@
     "@embedpdf/pdfium": "^2.15.1",
     "archiver": "^8.0.0",
     "cheerio": "^1.2.0",
+    "citeproc": "^2.5.0",
+    "citeproc-locales": "^1.0.2",
     "extract-zip": "^2.0.1",
     "rss-parser": "^3.13.0",
     "selfsigned": "^5.5.0",

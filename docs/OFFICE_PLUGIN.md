@@ -65,6 +65,10 @@ The installer copies the WPS files plus `shared/` into the versioned add-in fold
   - Word: `Word.run` → `getSelection().insertText`; bibliography via `body.insertParagraph`.
   - WPS: `window.Application.Selection.TypeText`; bibliography via `ActiveDocument.Content.InsertAfter`.
 
+## Zotero CSL styles
+
+Document Preferences keeps the public CSL-inspired templates (APA, GB/T 7714, Nature, IEEE) plus custom templates, and can search/download real Zotero CSL styles online (`/api/plugin/csl/search`, `/api/plugin/csl/install`, `/api/plugin/csl/format`). The catalog comes from `https://www.zotero.org/styles-files/styles.json`; dependent styles resolve their `independent-parent` recursively, style XML and requested metadata are stored under `<userData>/office-addin/csl-styles/`, and `citeproc` + `citeproc-locales` render citations/bibliographies server-side. Locales come from `citeproc-locales` (with bundled en-US and online fallback). Downloaded styles appear in the format list with a `CSL` badge and can be removed. The “在浏览器中打开 Zotero 样式库” link calls the main process `shell.openExternal` via `/api/plugin/open-style-library` so it works inside WPS/Word webviews.
+
 ## Resident task pane
 
 The **常驻任务窗格** switch in Settings → 文献插件 stores `plugin_resident` in `application_settings` and calls `PluginService.setResident`:

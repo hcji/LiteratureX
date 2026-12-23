@@ -22,6 +22,7 @@ import type {
   WordSetupResult
 } from '@shared/types'
 import { detectBrowsers, openBrowserPage } from './browserLauncher'
+import { CslStyleService } from './cslStyles'
 import { cslItemToCreateInput } from './cslImport'
 import type { ArticleRepo } from '../db/repositories/articles'
 import type { PdfRepo } from '../db/repositories/pdfs'
@@ -80,6 +81,13 @@ const referenceImportSchema = z.object({
     .max(1000)
 })
 
+const cslFormatSchema = z.object({
+  styleId: z.string().min(1).max(200),
+  clusters: z.array(z.array(z.string().max(100)).max(100)).max(500).optional(),
+  orderedIds: z.array(z.string().max(100)).max(2000).optional(),
+  bibliographyIds: z.array(z.string().max(100)).max(2000).optional()
+})
+
 function clean(value?: string | null): string | null {
   const trimmed = value?.trim()
   return trimmed ? trimmed : null
@@ -113,6 +121,8 @@ export interface PluginServiceOptions {
   httpsPort?: number
   wpsAddonsDir?: string
   resident?: boolean
+  fetchImpl?: typeof fetch
+  openExternalUrl?: (url: string) => Promise<void>
   trustCertificate?: (certPath: string) => Promise<void>
   analyzeCitationFormat?: (
     example: string,
@@ -136,6 +146,7 @@ export class PluginService {
   private readonly manifestPath: string
   private readonly wpsAddonsDir: string
   private readonly formatsPath: string
+  private readonly cslStyles: CslStyleService
   private resident: boolean
   private extensionSeenAt = 0
   private extensionVersion: string | null = null
@@ -152,6 +163,12 @@ export class PluginService {
     this.formatsPath = path.join(this.wordDir, 'citation-formats.json')
     this.wpsAddonsDir = options.wpsAddonsDir ?? defaultWpsAddonsDir()
     this.resident = options.resident === true
+    this.cslStyles = new CslStyleService({
+      stylesDir: path.join(this.wordDir, 'csl-styles'),
+      resourcesRoot: options.resourcesRoot,
+      articles: options.articles,
+      fetchImpl: options.fetchImpl
+    })
   }
 
   private get wpsTargetDir(): string {
@@ -357,9 +374,63 @@ export class PluginService {
         }
         if (pathname === '/api/plugin/formats' && method === 'GET') {
           this.sendJson(response, 200, {
-            formats: [...this.builtinFormats(), ...(await this.customFormats())],
+            formats: [
+              ...this.builtinFormats(),
+              ...(await this.customFormats()),
+              ...(await this.cslStyles.listFormats())
+            ],
             publicStyleUrl: 'https://www.zotero.org/styles'
           })
+          return
+        }
+        if (pathname === '/api/plugin/csl/search' && method === 'GET') {
+          const query = (url.searchParams.get('q') ?? '').trim().slice(0, 200)
+          try {
+            this.sendJson(response, 200, await this.cslStyles.search(query))
+          } catch (error) {
+            throw new PluginRequestError(error instanceof Error ? error.message : String(error), 502)
+          }
+          return
+        }
+        if (pathname === '/api/plugin/csl/install' && method === 'POST') {
+          const body = await this.readJsonBody(request)
+          const styleId = typeof body.styleId === 'string' ? body.styleId.trim() : ''
+          if (!styleId) throw new PluginRequestError('styleId is required', 400)
+          try {
+            const format = await this.cslStyles.install(styleId)
+            this.sendJson(response, 200, { format })
+          } catch (error) {
+            throw new PluginRequestError(error instanceof Error ? error.message : String(error), 400)
+          }
+          return
+        }
+        if (pathname === '/api/plugin/csl/format' && method === 'POST') {
+          let payload: z.infer<typeof cslFormatSchema>
+          try {
+            payload = cslFormatSchema.parse(await this.readJsonBody(request))
+          } catch (error) {
+            throw new PluginRequestError(
+              error instanceof z.ZodError ? error.issues[0]?.message ?? 'Invalid CSL format payload' : 'Invalid CSL format payload',
+              400
+            )
+          }
+          try {
+            this.sendJson(response, 200, await this.cslStyles.format(payload))
+          } catch (error) {
+            throw new PluginRequestError(error instanceof Error ? error.message : String(error), 400)
+          }
+          return
+        }
+        if (pathname === '/api/plugin/open-style-library' && method === 'POST') {
+          if (!this.options.openExternalUrl) {
+            throw new PluginRequestError('Opening the system browser is not available', 503)
+          }
+          try {
+            await this.options.openExternalUrl('https://www.zotero.org/styles')
+            this.sendJson(response, 200, { ok: true, url: 'https://www.zotero.org/styles' })
+          } catch (error) {
+            throw new PluginRequestError(error instanceof Error ? error.message : String(error), 502)
+          }
           return
         }
         if (pathname === '/api/plugin/formats/analyze' && method === 'POST') {
@@ -389,6 +460,15 @@ export class PluginService {
         }
         if (pathname.startsWith('/api/plugin/formats/') && method === 'DELETE') {
           const id = decodeURIComponent(pathname.slice('/api/plugin/formats/'.length))
+          if (id.startsWith('csl-')) {
+            const removed = await this.cslStyles.remove(id.slice(4)).catch(() => false)
+            if (!removed) {
+              this.sendJson(response, 404, { error: 'Citation format not found' })
+              return
+            }
+            this.sendJson(response, 200, { ok: true })
+            return
+          }
           const formats = await this.customFormats()
           const next = formats.filter((format) => format.id !== id)
           if (next.length === formats.length) {

@@ -140,6 +140,9 @@ app.whenReady().then(async () => {
         ? path.join(process.resourcesPath, 'resources')
         : path.join(__dirname, '../../resources'),
       secretBox: secretBox(),
+      openExternalUrl: async (url) => {
+        await shell.openExternal(url)
+      },
       emit: (event) => emitToWindows(event)
     })
   } catch (error) {

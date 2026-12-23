@@ -85,6 +85,7 @@ Windows 10/11 x64 安装包与便携版：[最新 Release](https://github.com/hc
 - 任务窗格直接搜索本地 LiteratureX 文库，插入数字引用 `[1]` 或作者-年份引用，并在文末生成参考文献表。
 - **接管已有引用**：自动识别文档中由 Zotero / EndNote / Mendeley 插入的引用字段，点击“接管引用”即可导入文献并转换为 LiteratureX 引用与参考文献表。
 - **常驻任务窗格**：在设置中开启后，WPS / Word 打开文档时自动显示 LiteratureX 任务窗格；Word 开始选项卡提供“LiteratureX 参考文献”按钮。
+- **Zotero CSL 样式下载**：文档首选项可直接联网搜索并下载 Zotero 样式库中的 CSL 样式（如 Nature Communications），支持引用与参考文献排版；也可在浏览器中打开 Zotero 样式库。
 - WPS 使用本地 `127.0.0.1:47831` HTTP 服务；Word 使用本机 HTTPS `127.0.0.1:47832` 和一次性信任的本地证书。
 - 引用编号/已引用文献保存在文档设置或文档变量中，关闭再打开仍可继续更新。
 - 插件服务使用随机令牌、仅监听回环地址，文献数据不离开本机。

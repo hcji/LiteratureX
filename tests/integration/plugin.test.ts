@@ -21,6 +21,26 @@ const secretBox = {
   decrypt: (value: string) => Buffer.from(value, 'base64').toString('utf8')
 }
 
+const testCslXml = `<?xml version="1.0" encoding="utf-8"?>
+<style xmlns="http://purl.org/net/xbiblio/csl" version="1.0" class="in-text" default-locale="en-US">
+  <info>
+    <title>Test Numeric</title>
+    <id>http://www.zotero.org/styles/test-numeric</id>
+    <updated>2024-01-01T00:00:00+00:00</updated>
+  </info>
+  <citation collapse="citation-number">
+    <sort><key variable="citation-number"/></sort>
+    <layout prefix="[" suffix="]" delimiter=","><text variable="citation-number"/></layout>
+  </citation>
+  <bibliography>
+    <sort><key variable="citation-number"/></sort>
+    <layout>
+      <text variable="citation-number" suffix=". "/>
+      <text variable="title"/>
+    </layout>
+  </bibliography>
+</style>`
+
 describe('office plugin service', () => {
   let dataDir: string
   let database: AppDatabase
@@ -31,9 +51,11 @@ describe('office plugin service', () => {
   let articleId: string
   let enrichResult: EnrichResult | null
   let ingested: string[][]
+  let openedUrls: string[]
 
   beforeEach(async () => {
     dataDir = mkdtempSync(path.join(tmpdir(), 'literaturex-plugin-'))
+    openedUrls = []
     database = new AppDatabase(':memory:')
     articles = new ArticleRepo(database)
     pdfs = new PdfRepo(database)
@@ -75,6 +97,29 @@ describe('office plugin service', () => {
       httpPort: 0,
       httpsPort: 0,
       wpsAddonsDir: path.join(dataDir, 'jsaddons'),
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url === 'https://www.zotero.org/styles-files/styles.json') {
+          return new Response(
+            JSON.stringify([
+              {
+                name: 'test-numeric',
+                title: 'Test Numeric',
+                dependent: 0,
+                categories: { format: 'numeric', fields: ['science'] }
+              }
+            ]),
+            { status: 200 }
+          )
+        }
+        if (url === 'https://www.zotero.org/styles/test-numeric') {
+          return new Response(testCslXml, { status: 200 })
+        }
+        return new Response('not found', { status: 404 })
+      }) as typeof fetch,
+      openExternalUrl: async (url) => {
+        openedUrls.push(url)
+      },
       trustCertificate: async () => undefined,
       analyzeCitationFormat: async (example) => ({
         name: example.toLowerCase().includes('nature') ? 'Nature Test' : 'Example Test',
@@ -392,6 +437,73 @@ describe('office plugin service', () => {
       body: JSON.stringify({ items: 'nope' })
     })
     expect(invalid.status).toBe(400)
+  })
+
+  it('searches, downloads, formats with and removes Zotero CSL styles', async () => {
+    const port = service.status().httpPort
+    const headers = { 'X-LiteratureX-Token': 'test-plugin-token', 'Content-Type': 'application/json' }
+    const base = `http://127.0.0.1:${port}`
+
+    const search = await fetch(`${base}/api/plugin/csl/search?q=test`, { headers })
+    expect(search.status).toBe(200)
+    const searchPayload = (await search.json()) as {
+      items: Array<{ styleId: string; title: string }>
+      total: number
+    }
+    expect(searchPayload.total).toBe(1)
+    expect(searchPayload.items[0]?.styleId).toBe('test-numeric')
+
+    const install = await fetch(`${base}/api/plugin/csl/install`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ styleId: 'test-numeric' })
+    })
+    expect(install.status).toBe(200)
+    const installed = (await install.json()) as { format: { id: string; source: string } }
+    expect(installed.format.id).toBe('csl-test-numeric')
+    expect(installed.format.source).toBe('csl')
+
+    const formats = (await (await fetch(`${base}/api/plugin/formats`, { headers })).json()) as {
+      formats: Array<{ id: string; source: string }>
+    }
+    expect(formats.formats.some((format) => format.id === 'csl-test-numeric')).toBe(true)
+    expect(formats.formats.some((format) => String(format.id).startsWith('builtin-'))).toBe(false)
+
+    const formatted = await fetch(`${base}/api/plugin/csl/format`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        styleId: 'test-numeric',
+        clusters: [[articleId]],
+        orderedIds: [articleId],
+        bibliographyIds: [articleId]
+      })
+    })
+    expect(formatted.status).toBe(200)
+    const formattedPayload = (await formatted.json()) as {
+      citations: Array<{ text: string; sup: boolean }>
+      bibliography: string[]
+    }
+    expect(formattedPayload.citations).toEqual([{ text: '[1]', sup: false }])
+    expect(formattedPayload.bibliography[0]).toContain('Deep Learning for Tandem Mass Spectra')
+
+    const openLibrary = await fetch(`${base}/api/plugin/open-style-library`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({})
+    })
+    expect(openLibrary.status).toBe(200)
+    expect(openedUrls).toContain('https://www.zotero.org/styles')
+
+    const removed = await fetch(`${base}/api/plugin/formats/csl-test-numeric`, {
+      method: 'DELETE',
+      headers
+    })
+    expect(removed.status).toBe(200)
+    const after = (await (await fetch(`${base}/api/plugin/formats`, { headers })).json()) as {
+      formats: Array<{ id: string }>
+    }
+    expect(after.formats.some((format) => format.id === 'csl-test-numeric')).toBe(false)
   })
 
   it('lists public citation formats and saves LLM-learned formats', async () => {

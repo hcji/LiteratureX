@@ -838,7 +838,8 @@ export interface CitationFormatTemplate {
   bibliography: string
   inText: string
   numbered?: boolean
-  source: 'builtin' | 'custom' | 'public'
+  source: 'builtin' | 'custom' | 'public' | 'csl'
+  cslStyleId?: string
   createdAt?: string | null
 }
 
