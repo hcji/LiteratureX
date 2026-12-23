@@ -359,7 +359,22 @@
         var instr = attrByLocalName(token, 'instr')
         var parsedSimple = parseFieldCode(instr)
         if (parsedSimple) {
-          fields.push({ start: start, end: end, code: instr, parsed: parsedSimple, rPr: '' })
+          var simpleInner = ''
+          if (!/\/>\s*$/i.test(token)) {
+            var openEnd = token.indexOf('>')
+            var closeStart = token.lastIndexOf('</w:fldSimple>')
+            if (openEnd >= 0 && closeStart > openEnd) {
+              simpleInner = token.slice(openEnd + 1, closeStart)
+            }
+          }
+          fields.push({
+            start: start,
+            end: end,
+            code: instr,
+            parsed: parsedSimple,
+            rPr: '',
+            unwrapped: simpleInner
+          })
         }
         continue
       }
@@ -376,7 +391,8 @@
           start: start,
           end: end,
           instr: instrText,
-          rPr: extractRunProps(token)
+          rPr: extractRunProps(token),
+          resultStart: null
         })
         continue
       }
@@ -384,19 +400,27 @@
         if (instrText) top.instr += instrText
         top.end = end
       }
-      if (fldType === 'separate') continue
+      if (fldType === 'separate') {
+        if (top) top.resultStart = end
+        continue
+      }
       if (fldType === 'end') {
         var frame = stack.pop()
         if (frame) {
           frame.end = end
           var parsed = parseFieldCode(frame.instr)
           if (parsed) {
+            var unwrapped = ''
+            if (frame.resultStart != null && start > frame.resultStart) {
+              unwrapped = source.slice(frame.resultStart, start)
+            }
             fields.push({
               start: frame.start,
               end: frame.end,
               code: frame.instr,
               parsed: parsed,
-              rPr: frame.rPr
+              rPr: frame.rPr,
+              unwrapped: unwrapped
             })
           }
         }
@@ -448,6 +472,25 @@
     return { xml: output, citations: counts.citations, bibliographies: counts.bibliographies }
   }
 
+  function unwrapWordOoxml(xml) {
+    var source = String(xml || '')
+    var fields = scanOoxmlFields(source)
+    var output = ''
+    var cursor = 0
+    var counts = { citations: 0, bibliographies: 0 }
+    for (var i = 0; i < fields.length; i += 1) {
+      var field = fields[i]
+      if (field.start < cursor) continue
+      var replacement = typeof field.unwrapped === 'string' ? field.unwrapped : ''
+      output += source.slice(cursor, field.start) + replacement
+      cursor = field.end
+      if (field.parsed.kind === 'bibliography') counts.bibliographies += 1
+      else counts.citations += 1
+    }
+    output += source.slice(cursor)
+    return { xml: output, citations: counts.citations, bibliographies: counts.bibliographies }
+  }
+
   return {
     parseFieldCode: parseFieldCode,
     itemKey: itemKey,
@@ -457,6 +500,7 @@
     collectImportItems: collectImportItems,
     resolveFieldItemIds: resolveFieldItemIds,
     scanWordOoxml: scanWordOoxml,
-    rewriteWordOoxml: rewriteWordOoxml
+    rewriteWordOoxml: rewriteWordOoxml,
+    unwrapWordOoxml: unwrapWordOoxml
   }
 })

@@ -13,7 +13,7 @@
     citations: [],
     bibliographyBookmark: null,
     bibliographyPlain: false,
-    formatId: 'builtin-numeric',
+    formatId: 'public-apa',
     template: null,
     formats: [],
     publicStyleUrl: 'https://www.zotero.org/styles',
@@ -537,47 +537,6 @@
     return { ordered: ordered, plans: plans }
   }
 
-  function formatTakeoverPlans(planData) {
-    var refById = {}
-    planData.refs.forEach(function (ref) {
-      refById[ref.id] = ref
-    })
-    var numbers = {}
-    planData.ordered.forEach(function (id, index) {
-      numbers[id] = index + 1
-    })
-    var bibRefs = planData.ordered
-      .map(function (id) {
-        return refById[id]
-      })
-      .filter(Boolean)
-    var bibText = bibRefs
-      .map(function (ref, index) {
-        return formatBibliography(ref, index + 1)
-      })
-      .join('\r')
-    var plans = []
-    planData.plans.forEach(function (plan) {
-      if (plan.kind === 'citation') {
-        var groupRefs = plan.ids
-          .map(function (id) {
-            return refById[id]
-          })
-          .filter(Boolean)
-        if (!groupRefs.length) return
-        plans.push({
-          entry: plan.entry,
-          kind: 'citation',
-          ids: plan.ids,
-          text: formatCitationGroupWithNumbers(groupRefs, numbers)
-        })
-      } else {
-        plans.push({ entry: plan.entry, kind: 'bibliography', text: bibText })
-      }
-    })
-    return plans
-  }
-
   function wpsTakeover() {
     var app = getWpsApp()
     var doc = app && app.ActiveDocument
@@ -590,32 +549,33 @@
         return plan.kind === 'citation'
       })
       if (!hasCitation) throw new Error('未能将外部引用匹配到文献库')
-      return fetchReferences(planData.ordered).then(function (refs) {
-        planData.refs = refs
-        var plans = formatTakeoverPlans(planData)
-        var hasText = plans.some(function (plan) {
-          return plan.kind === 'citation'
-        })
-        if (!hasText) throw new Error('未能生成接管后的引用文本')
-        var descending = plans.slice().sort(function (a, b) {
-          return b.entry.start - a.entry.start
-        })
-        var newCitations = []
-        var counters = { citations: 0, bibliographies: 0 }
+      var descending = planData.plans.slice().sort(function (a, b) {
+        return b.entry.start - a.entry.start
+      })
+      var newCitations = []
+      var counters = { citations: 0, bibliographies: 0 }
+      var editState = beginWpsEdit()
+      try {
         descending.forEach(function (plan) {
           try {
             var field = doc.Fields.Item(plan.entry.fieldIndex)
-            field.Result.Text = plan.text
-            field.Unlink()
+            var originalText = ''
+            try {
+              originalText = String(field.Result.Text == null ? '' : field.Result.Text)
+            } catch (error) {
+              originalText = ''
+            }
             var textStart = plan.entry.start > 0 ? plan.entry.start - 1 : 0
+            field.Unlink()
+            var bookmarkRange = doc.Range(textStart, textStart + originalText.length)
             if (plan.kind === 'citation') {
               var name = newBookmarkName('LXCITE_')
-              doc.Bookmarks.Add(name, doc.Range(textStart, textStart + plan.text.length))
+              doc.Bookmarks.Add(name, bookmarkRange)
               newCitations.push({ bookmark: name, ids: plan.ids.slice(), start: textStart })
               counters.citations += 1
             } else {
               var bibName = newBookmarkName('LXBIB_')
-              doc.Bookmarks.Add(bibName, doc.Range(textStart, textStart + plan.text.length))
+              doc.Bookmarks.Add(bibName, bookmarkRange)
               state.bibliographyBookmark = bibName
               state.bibliographyPlain = true
               try {
@@ -630,29 +590,28 @@
             /* skip a field that the host cannot rewrite */
           }
         })
-        if (!counters.citations) {
-          throw new Error('未能在文档中接管引用（文档可能已保护或引用被锁定）')
-        }
-        newCitations.sort(function (a, b) {
-          return a.start - b.start
-        })
-        newCitations.forEach(function (entry) {
-          state.citations.push({ bookmark: entry.bookmark, ids: entry.ids })
-        })
-        wpsSaveCitations(state.citations)
-        state.cited = planData.ordered.slice()
-        saveCited()
-        updateFooter()
-        return refreshCitations().then(function () {
-          updateFooter()
-          return {
-            citations: counters.citations,
-            bibliographies: counters.bibliographies,
-            created: (imported.response && imported.response.created) || 0,
-            matched: (imported.response && imported.response.matched) || 0
-          }
-        })
+      } finally {
+        endWpsEdit(editState)
+      }
+      if (!counters.citations) {
+        throw new Error('未能在文档中接管引用（文档可能已保护或引用被锁定）')
+      }
+      newCitations.sort(function (a, b) {
+        return a.start - b.start
       })
+      newCitations.forEach(function (entry) {
+        state.citations.push({ bookmark: entry.bookmark, ids: entry.ids })
+      })
+      wpsSaveCitations(state.citations)
+      state.cited = planData.ordered.slice()
+      saveCited()
+      updateFooter()
+      return {
+        citations: counters.citations,
+        bibliographies: counters.bibliographies,
+        created: (imported.response && imported.response.created) || 0,
+        matched: (imported.response && imported.response.matched) || 0
+      }
     })
   }
 
@@ -668,64 +627,26 @@
           return plan.kind === 'citation'
         })
         if (!hasCitation) throw new Error('未能将外部引用匹配到文献库')
-        return fetchReferences(planData.ordered).then(function (refs) {
-          var refById = {}
-          refs.forEach(function (ref) {
-            refById[ref.id] = ref
-          })
-          var numbers = {}
-          planData.ordered.forEach(function (id, index) {
-            numbers[id] = index + 1
-          })
-          var bibRefs = planData.ordered
-            .map(function (id) {
-              return refById[id]
-            })
-            .filter(Boolean)
-          var bibText = bibRefs
-            .map(function (ref, index) {
-              return formatBibliography(ref, index + 1)
-            })
-            .join('\n')
-          var lib = foreignLib()
-          var replacements = entries.map(function (entry) {
-            var parsed = entry && entry.parsed
-            if (!parsed) return null
-            if (parsed.kind === 'bibliography') return { kind: 'bibliography', text: bibText }
-            if (parsed.kind !== 'citation') return null
-            var ids = lib ? lib.resolveFieldItemIds(parsed, imported.refToId) : []
-            var groupRefs = ids
-              .map(function (id) {
-                return refById[id]
-              })
-              .filter(Boolean)
-            if (!groupRefs.length) return null
-            return { kind: 'citation', text: formatCitationGroupWithNumbers(groupRefs, numbers) }
-          })
-          var hasText = replacements.some(function (item) {
-            return item && item.kind === 'citation'
-          })
-          if (!hasText) throw new Error('未能生成接管后的引用文本')
-          var rewritten =
-            lib && typeof lib.rewriteWordOoxml === 'function'
-              ? lib.rewriteWordOoxml(document.ooxml, replacements)
-              : null
-          if (!rewritten || !rewritten.citations) {
-            throw new Error('未能在文档中接管引用')
-          }
-          return Word.run(function (context) {
-            context.document.body.insertOoxml(rewritten.xml, 'Replace')
-            return context.sync().then(function () {
-              state.cited = planData.ordered.slice()
-              saveCited()
-              updateFooter()
-              return {
-                citations: rewritten.citations,
-                bibliographies: rewritten.bibliographies,
-                created: (imported.response && imported.response.created) || 0,
-                matched: (imported.response && imported.response.matched) || 0
-              }
-            })
+        var lib = foreignLib()
+        var unwrapped =
+          lib && typeof lib.unwrapWordOoxml === 'function'
+            ? lib.unwrapWordOoxml(document.ooxml)
+            : null
+        if (!unwrapped || !unwrapped.citations) {
+          throw new Error('未能在文档中接管引用')
+        }
+        return wordRunUntracked(function (context) {
+          context.document.body.insertOoxml(unwrapped.xml, 'Replace')
+          return context.sync().then(function () {
+            state.cited = planData.ordered.slice()
+            saveCited()
+            updateFooter()
+            return {
+              citations: unwrapped.citations,
+              bibliographies: unwrapped.bibliographies,
+              created: (imported.response && imported.response.created) || 0,
+              matched: (imported.response && imported.response.matched) || 0
+            }
           })
         })
       })
@@ -954,9 +875,104 @@
     }
   }
 
+  function beginWpsEdit() {
+    var app = getWpsApp()
+    var doc = app && app.ActiveDocument
+    if (!doc) return null
+    try {
+      var previous = doc.TrackRevisions
+      if (previous) doc.TrackRevisions = false
+      return { doc: doc, previous: previous }
+    } catch (error) {
+      return null
+    }
+  }
+
+  function endWpsEdit(state) {
+    if (!state || !state.doc || !state.previous) return
+    try {
+      state.doc.TrackRevisions = true
+    } catch (error) {
+      /* restore failed; revision mode stays unchanged */
+    }
+  }
+
+  function wordSupportsChangeTracking() {
+    try {
+      if (
+        typeof Office !== 'undefined' &&
+        Office.context &&
+        Office.context.requirements &&
+        typeof Office.context.requirements.isSetSupported === 'function'
+      ) {
+        return Office.context.requirements.isSetSupported('WordApi', '1.4')
+      }
+    } catch (error) {
+      /* assume unsupported */
+    }
+    return true
+  }
+
+  function wordTrackingOffValue() {
+    if (typeof Word !== 'undefined' && Word.ChangeTrackingMode && Word.ChangeTrackingMode.off) {
+      return Word.ChangeTrackingMode.off
+    }
+    return 'Off'
+  }
+
+  function wordTrackingIsOn(mode) {
+    if (mode == null) return false
+    return mode !== wordTrackingOffValue() && String(mode).toLowerCase() !== 'off'
+  }
+
+  function wordRunUntracked(edit) {
+    return Word.run(function (context) {
+      var doc = context.document
+      var canControl = wordSupportsChangeTracking()
+      var previous = null
+      var setup = Promise.resolve()
+      if (canControl) {
+        doc.load('changeTrackingMode')
+        setup = context.sync().then(function () {
+          previous = doc.changeTrackingMode
+          if (wordTrackingIsOn(previous)) {
+            doc.changeTrackingMode = wordTrackingOffValue()
+            return context.sync()
+          }
+        })
+      }
+      return setup
+        .then(function () {
+          return edit(context)
+        })
+        .then(
+          function (value) {
+            if (canControl && wordTrackingIsOn(previous)) {
+              doc.changeTrackingMode = previous
+              return context.sync().then(function () {
+                return value
+              })
+            }
+            return value
+          },
+          function (error) {
+            if (canControl && wordTrackingIsOn(previous)) {
+              try {
+                doc.changeTrackingMode = previous
+                context.sync()
+              } catch (restoreError) {
+                /* ignore restore failure */
+              }
+            }
+            throw error
+          }
+        )
+    })
+  }
+
   function insertText(text) {
     if (isWordRuntime()) {
-      return Word.run(function (context) {
+      return wordRunUntracked(function (context) {
         var range = context.document.getSelection()
         range.insertText(text, Word.InsertLocation.end)
         return context.sync()
@@ -965,7 +981,12 @@
     var app = getWpsApp()
     if (!app) return Promise.reject(new Error('当前宿主不支持插入'))
     if (!app.Selection) return Promise.reject(new Error('请先在文档中放置光标'))
-    app.Selection.TypeText(text)
+    var editState = beginWpsEdit()
+    try {
+      app.Selection.TypeText(text)
+    } finally {
+      endWpsEdit(editState)
+    }
     return Promise.resolve()
   }
 
@@ -980,13 +1001,18 @@
       var doc = app.ActiveDocument
       var selection = app.Selection
       var start = selection.Start
-      selection.TypeText(text)
-      var end = selection.End
-      var name = 'LXCITE_' + Date.now() + '_' + Math.floor(Math.random() * 1000)
-      doc.Bookmarks.Add(name, doc.Range(start, end))
-      state.citations.push({ bookmark: name, ids: ids.slice() })
-      wpsSaveCitations(state.citations)
-      selection.TypeText(' ')
+      var editState = beginWpsEdit()
+      try {
+        selection.TypeText(text)
+        var end = selection.End
+        var name = 'LXCITE_' + Date.now() + '_' + Math.floor(Math.random() * 1000)
+        doc.Bookmarks.Add(name, doc.Range(start, end))
+        state.citations.push({ bookmark: name, ids: ids.slice() })
+        wpsSaveCitations(state.citations)
+        selection.TypeText(' ')
+      } finally {
+        endWpsEdit(editState)
+      }
       return Promise.resolve(true)
     } catch (error) {
       return insertText(text + ' ').then(function () {
@@ -995,12 +1021,19 @@
     }
   }
 
+  function usesNumericCitations() {
+    var template = state.template ? state.template.inText : ''
+    if (template.indexOf('{index}') >= 0) return true
+    return Boolean(
+      state.template &&
+        state.template.numbered === true &&
+        !/\{author\}|\{year\}/.test(template)
+    )
+  }
+
   function formatCitationGroupWithNumbers(refs, numbers) {
     var template = state.template ? state.template.inText : '[{index}]'
-    var numeric =
-      state.formatId === 'builtin-numeric' ||
-      state.formatId === 'public-ieee' ||
-      state.formatId === 'public-gbt7714'
+    var numeric = usesNumericCitations()
     if (numeric) {
       var values = refs
         .map(function (ref) {
@@ -1062,29 +1095,34 @@
             }
           })
         })
-        found.forEach(function (citation) {
-          var groupRefs = citation.entry.ids
-            .map(function (id) {
-              return refById[id]
-            })
-            .filter(Boolean)
-          if (!groupRefs.length) return
-          var text = formatCitationGroupWithNumbers(groupRefs, numbers)
-          try {
-            var bookmark = doc.Bookmarks.Item(citation.name)
-            if (!bookmark) return
-            var start = bookmark.Range.Start
-            bookmark.Range.Text = text
+        var editState = beginWpsEdit()
+        try {
+          found.forEach(function (citation) {
+            var groupRefs = citation.entry.ids
+              .map(function (id) {
+                return refById[id]
+              })
+              .filter(Boolean)
+            if (!groupRefs.length) return
+            var text = formatCitationGroupWithNumbers(groupRefs, numbers)
             try {
-              doc.Bookmarks.Item(citation.name).Delete()
+              var bookmark = doc.Bookmarks.Item(citation.name)
+              if (!bookmark) return
+              var start = bookmark.Range.Start
+              bookmark.Range.Text = text
+              try {
+                doc.Bookmarks.Item(citation.name).Delete()
+              } catch (error) {
+                /* bookmark may be removed by the text assignment */
+              }
+              doc.Bookmarks.Add(citation.name, doc.Range(start, start + text.length))
             } catch (error) {
-              /* bookmark may be removed by the text assignment */
+              /* skip a citation that the host cannot rewrite */
             }
-            doc.Bookmarks.Add(citation.name, doc.Range(start, start + text.length))
-          } catch (error) {
-            /* skip a citation that the host cannot rewrite */
-          }
-        })
+          })
+        } finally {
+          endWpsEdit(editState)
+        }
         state.cited = ordered
         state.citations = found.map(function (citation) {
           return citation.entry
@@ -1104,7 +1142,7 @@
   function insertBibliographyText(entries) {
     var heading = '参考文献'
     if (isWordRuntime()) {
-      return Word.run(function (context) {
+      return wordRunUntracked(function (context) {
         var body = context.document.body
         body.insertParagraph(heading, Word.InsertLocation.end)
         for (var i = 0; i < entries.length; i += 1) {
@@ -1115,7 +1153,12 @@
     }
     var app = getWpsApp()
     if (!app || !app.ActiveDocument) return Promise.reject(new Error('当前没有打开的文档'))
-    app.ActiveDocument.Content.InsertAfter('\r' + heading + '\r' + entries.join('\r'))
+    var editState = beginWpsEdit()
+    try {
+      app.ActiveDocument.Content.InsertAfter('\r' + heading + '\r' + entries.join('\r'))
+    } finally {
+      endWpsEdit(editState)
+    }
     return Promise.resolve()
   }
 
@@ -1169,13 +1212,18 @@
           ? entries.join('\r')
           : '\r参考文献\r' + entries.join('\r')
         var start = bookmark.Range.Start
-        bookmark.Range.Text = text
+        var editState = beginWpsEdit()
         try {
-          doc.Bookmarks.Item(name).Delete()
-        } catch (error) {
-          /* bookmark may be removed by the text assignment */
+          bookmark.Range.Text = text
+          try {
+            doc.Bookmarks.Item(name).Delete()
+          } catch (error) {
+            /* bookmark may be removed by the text assignment */
+          }
+          doc.Bookmarks.Add(name, doc.Range(start, start + text.length))
+        } finally {
+          endWpsEdit(editState)
         }
-        doc.Bookmarks.Add(name, doc.Range(start, start + text.length))
         state.bibliographyBookmark = name
         wpsSaveBibliographyBookmark(name)
         return true
@@ -1188,22 +1236,40 @@
   function fallbackFormats() {
     return [
       {
-        id: 'builtin-numeric',
-        name: '数字 [1]',
-        description: 'Numeric citations',
-        inText: '[{index}]',
-        bibliography: '[{index}] {authors}. {title}. {journal}, {year}, {volume}({issue}), {pages}. {doi}',
-        numbered: true,
-        source: 'builtin'
+        id: 'public-apa',
+        name: 'APA (public CSL style)',
+        description: 'Template inspired by the open-source APA CSL style.',
+        inText: '({author}, {year})',
+        bibliography: '{authors}. ({year}). {title}. {journal}, {volume}({issue}), {pages}. {doi}',
+        numbered: false,
+        source: 'public'
       },
       {
-        id: 'builtin-author-year',
-        name: '作者-年份',
-        description: 'Author-year citations',
-        inText: '({author}, {year})',
-        bibliography: '{authors}. {title}. {journal}, {year}, {volume}({issue}), {pages}. {doi}',
-        numbered: false,
-        source: 'builtin'
+        id: 'public-gbt7714',
+        name: 'GB/T 7714 (public CSL style)',
+        description: 'Template inspired by the open-source GB/T 7714 CSL style.',
+        inText: '[{index}]',
+        bibliography: '[{index}] {authors}. {title}[J]. {journal}, {year}, {volume}({issue}): {pages}.',
+        numbered: true,
+        source: 'public'
+      },
+      {
+        id: 'public-nature',
+        name: 'Nature (public CSL style)',
+        description: 'Template inspired by the open-source Nature CSL style.',
+        inText: '{index}',
+        bibliography: '{index}. {authors}. {title}. {journal} {volume}, {pages} ({year}).',
+        numbered: true,
+        source: 'public'
+      },
+      {
+        id: 'public-ieee',
+        name: 'IEEE (public CSL style)',
+        description: 'Template inspired by the open-source IEEE CSL style.',
+        inText: '[{index}]',
+        bibliography: '[{index}] {authors}, "{title}," {journal}, vol. {volume}, no. {issue}, pp. {pages}, {year}.',
+        numbered: true,
+        source: 'public'
       }
     ]
   }
@@ -1416,7 +1482,7 @@
   function deleteFormat(id) {
     apiSend('DELETE', '/api/plugin/formats/' + encodeURIComponent(id))
       .then(function () {
-        if (state.formatId === id) state.formatId = 'builtin-numeric'
+        if (state.formatId === id) state.formatId = 'public-apa'
         return loadFormats().then(function () {
           renderFormatList()
           renderResults()
@@ -1493,7 +1559,7 @@
 
   function formatCitationGroup(refs) {
     var template = state.template ? state.template.inText : '[{index}]'
-    var numeric = state.formatId === 'builtin-numeric' || state.formatId === 'public-ieee' || state.formatId === 'public-gbt7714'
+    var numeric = usesNumericCitations()
     if (numeric) {
       var numbers = refs.map(function (ref) {
         return state.cited.indexOf(ref.id) + 1

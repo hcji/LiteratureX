@@ -726,24 +726,6 @@ export class PluginService {
   private builtinFormats(): CitationFormatTemplate[] {
     return [
       {
-        id: 'builtin-numeric',
-        name: '数字 [1]',
-        description: 'Numeric citations with a bracketed issue number.',
-        inText: '[{index}]',
-        bibliography: '[{index}] {authors}. {title}. {journal}, {year}, {volume}({issue}), {pages}. {doi}',
-        numbered: true,
-        source: 'builtin'
-      },
-      {
-        id: 'builtin-author-year',
-        name: '作者-年份',
-        description: 'Author-year in-text citations.',
-        inText: '({author}, {year})',
-        bibliography: '{authors}. {title}. {journal}, {year}, {volume}({issue}), {pages}. {doi}',
-        numbered: false,
-        source: 'builtin'
-      },
-      {
         id: 'public-apa',
         name: 'APA (public CSL style)',
         description: 'Template inspired by the open-source APA CSL style.',

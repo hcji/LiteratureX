@@ -403,7 +403,8 @@ describe('office plugin service', () => {
       formats: Array<{ id: string; source: string; numbered?: boolean }>
       publicStyleUrl: string
     }
-    expect(initial.formats.some((format) => format.id === 'builtin-numeric')).toBe(true)
+    expect(initial.formats.some((format) => format.id === 'builtin-numeric')).toBe(false)
+    expect(initial.formats.some((format) => format.id === 'builtin-author-year')).toBe(false)
     expect(initial.formats.some((format) => format.source === 'public')).toBe(true)
     expect(initial.formats.find((format) => format.id === 'public-gbt7714')?.numbered).toBe(true)
     expect(initial.formats.find((format) => format.id === 'public-apa')?.numbered).toBe(false)

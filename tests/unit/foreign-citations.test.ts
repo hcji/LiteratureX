@@ -25,6 +25,11 @@ const foreign = require('../../resources/office-plugin/shared/foreign-citations.
     xml: string,
     replacements: Array<{ kind: 'citation' | 'bibliography'; text: string } | null>
   ) => { xml: string; citations: number; bibliographies: number }
+  unwrapWordOoxml: (xml: string) => {
+    xml: string
+    citations: number
+    bibliographies: number
+  }
 }
 
 describe('office foreign citation parser', () => {
@@ -273,5 +278,17 @@ describe('office foreign citation parser', () => {
     expect(rewritten.xml).not.toContain('ZOTERO_ITEM')
     expect(rewritten.xml).not.toContain('ZOTERO_BIBL')
     expect(rewritten.xml).toContain('Old EndNote list')
+
+    const unwrapped = foreign.unwrapWordOoxml(xml)
+    expect(unwrapped.citations).toBe(1)
+    expect(unwrapped.bibliographies).toBe(2)
+    expect(unwrapped.xml).not.toContain('ZOTERO_ITEM')
+    expect(unwrapped.xml).not.toContain('ZOTERO_BIBL')
+    expect(unwrapped.xml).not.toContain('EN.REFLIST')
+    expect(unwrapped.xml).not.toContain('fldChar')
+    expect(unwrapped.xml).toContain('(Bronk Ramsey, 2009)')
+    expect(unwrapped.xml).toContain('Old bibliography')
+    expect(unwrapped.xml).toContain('Old EndNote list')
+    expect(unwrapped.xml).toContain('<w:t xml:space="preserve">Text </w:t>')
   })
 })
